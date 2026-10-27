@@ -155,7 +155,12 @@ export default function App() {
 
   // Not placed yet and no start chosen: show the most likely place meanwhile (marked as a guess).
   const guess = shown.current == null && r.found == null && !sura ? r.candidates[0] ?? null : null
-  const where = shown.current ?? r.found ?? (sura ? index.first.get(`${sura}:${ayah}`) : undefined) ?? guess?.w0
+  // Where the reciter is. Before a word is heard, `current` is the word before the chosen start (on the page
+  // before it, or -1 at the first word of the Quran), so the start itself is where they are.
+  const heard = (w: number) => shown.verdicts.has(w) || r.said.has(w)
+  const at = shown.current == null || !quran ? null
+    : heard(shown.current) ? shown.current : Math.min(shown.current + 1, quran.words.length - 1)
+  const where = at ?? r.found ?? (sura ? index.first.get(`${sura}:${ayah}`) : undefined) ?? guess?.w0
   const followPage = where != null && quran ? index.pageOf(where)[0] : null // the page turns as you recite
   useEffect(() => setManualPage(null), [followPage])
   const page = manualPage ?? followPage
@@ -164,7 +169,7 @@ export default function App() {
     const w = s ? index.first.get(`${s}:${a}`) : undefined
     if (w != null) setManualPage(index.pageOf(w)[0])
   }
-  const place = shown.current != null && quran ? quran.words[shown.current] : null
+  const place = at != null && quran ? quran.words[at] : null
 
   // Stable click handlers, so the thousands of words of a long surah do not all re-render on every update.
   const verdictsNow = useRef(shown.verdicts)
@@ -282,7 +287,7 @@ export default function App() {
               </span>
               {place && (
                 <span className="rounded-full bg-emerald-50 px-3 py-1.5 font-bold text-emerald-800">
-                  سورة {name(place[1])} · {place[2] ? `الآية ${place[2]}` : 'البسملة'} · صفحة {index.pageOf(shown.current!)[0]}
+                  سورة {name(place[1])} · {place[2] ? `الآية ${place[2]}` : 'البسملة'} · صفحة {index.pageOf(at!)[0]}
                 </span>
               )}
             </span>

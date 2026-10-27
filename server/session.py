@@ -117,6 +117,13 @@ class Session:
                 log(f"live   last {len(tail) / SR:.1f} s heard in {took:.2f} s → at {self.e.where(p.w1, p.w1)} «{Q.text[p.w1]}»"
                     + (f"  (also fits: {', '.join(f'{self.e.where(w, w)} «{Q.text[w]}»' for w in p.maybe[1:])})" if p.maybe else ""))
         elif len(q) >= 10:
+            k = self.istiadha_end(heard)
+            if k:
+                q = Q.encode(heard[k:])
+            elif self.istiadha_start(q):
+                return  # the isti'adha being said (أعوذ بالله is also in 2:67): no place to find in it
+            if len(q) < 10:
+                return
             found, cands = self.find(q)
             if found:  # placed while still speaking: the page and the marker follow from now on, no pause needed
                 self.at(found.w0)
@@ -136,6 +143,11 @@ class Session:
         m = edlib.align(ist, q[:len(ist) + 6], mode="HW", task="locations")
         a, b = m["locations"][0]
         return b + 1 if m["editDistance"] <= 0.25 * len(ist) and a <= 3 else 0
+
+    def istiadha_start(self, q):
+        """Are the sounds q the start of an isti'adha, still being said?"""
+        m = edlib.align(q, self.e.istiadha, mode="HW", task="locations")
+        return m["editDistance"] <= 0.25 * len(q) and m["locations"][0][0] <= 3
 
     def final(self, p):
         t = time.time()

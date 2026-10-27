@@ -34,6 +34,15 @@ app = FastAPI(lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 
+@app.middleware("http")
+async def fresh_page(request, call_next):
+    """Browsers re-check the page on every visit, so a rebuilt page shows at once (its scripts get new names)."""
+    response = await call_next(request)
+    if not request.url.path.startswith("/assets/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 @app.get("/api/quran")
 def quran():
     return Response(state["quran"], media_type="application/json")
