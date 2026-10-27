@@ -1,4 +1,4 @@
-# Talqin Web
+# Talqin Warsh Local
 
 AI Quran recitation recognition and mistake detection for the Warsh reading.
 
@@ -25,8 +25,8 @@ A local web app that uses the Talqin Warsh model, a speech recognition model for
 1. Get the code:
 
    ```
-   git clone <this repo's URL> talqin-warsh
-   cd talqin-warsh
+   git clone <this repo's URL> talqin-warsh-local
+   cd talqin-warsh-local
    ```
 
 2. Create a Python environment and activate it:
