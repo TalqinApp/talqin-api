@@ -25,7 +25,7 @@ A local web app that uses the Talqin Warsh model, a speech recognition model for
 1. Get the code:
 
    ```
-   git clone <this repo's URL> talqin-warsh-local
+   git clone https://github.com/TalqinCore/talqin-warsh-local.git
    cd talqin-warsh-local
    ```
 
