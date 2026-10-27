@@ -14,13 +14,13 @@ A local web app that uses the Talqin Warsh model, a speech recognition model for
 
 ## Requirements
 
-- Linux
+- Linux (tested) or Windows (not tested yet, see below)
 - Python 3.11
 - Node.js 18 or newer (to build the web page)
 - About 3 GB of free RAM
 - Optional: an NVIDIA GPU with about 2 GB of free memory
 
-## Installation
+## Installation on Linux
 
 1. Get the code:
 
@@ -68,6 +68,60 @@ To run another model folder:
 
 ```
 MODEL_DIR=/path/to/model ./run.sh
+```
+
+## Installation on Windows (not tested)
+
+The setup has not been tested on Windows yet. The steps below should work; if something fails, please open an issue.
+
+1. Install these first:
+   - Python 3.11 from https://www.python.org (tick "Add python.exe to PATH")
+   - Node.js 18 or newer from https://nodejs.org
+   - Git from https://git-scm.com
+   - Microsoft C++ Build Tools from https://visualstudio.microsoft.com/visual-cpp-build-tools/ (choose "Desktop development with C++"). One of the packages, edlib, has no ready-made Windows build, so pip builds it with these tools.
+
+2. Get the code, in PowerShell:
+
+   ```
+   git clone https://github.com/TalqinCore/talqin-warsh-local.git
+   cd talqin-warsh-local
+   ```
+
+3. Create a Python environment and activate it:
+
+   ```
+   py -3.11 -m venv .venv
+   .venv\Scripts\Activate.ps1
+   ```
+
+   If PowerShell refuses to run the activation script, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, then try again.
+
+4. Install PyTorch and the rest, with the same commands as on Linux (steps 3 and 4 above).
+
+5. Download the Talqin Warsh model into `models\talqin_model_v1_0\`, as on Linux (step 5 above).
+
+6. Build the web page (the first time, and again after updating the code):
+
+   ```
+   cd web
+   npm install
+   npm run build
+   cd ..
+   ```
+
+7. Start it, with the environment still active:
+
+   ```
+   python -m uvicorn server.main:app --host 127.0.0.1 --port 8000
+   ```
+
+   Then open http://localhost:8000 and allow the microphone. The first start builds the Quran index, which takes a few minutes.
+
+To run another model folder:
+
+```
+$env:MODEL_DIR = "C:\path\to\model"
+python -m uvicorn server.main:app --host 127.0.0.1 --port 8000
 ```
 
 ## Speed

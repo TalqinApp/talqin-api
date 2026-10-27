@@ -26,7 +26,7 @@ def quietest(wav, lo, hi, win=320):
 class Ear:
     def __init__(self, model_dir=MODEL_DIR):
         self.name = model_dir.name
-        self.vocab = json.load(open(model_dir / "vocab_beta.json"))
+        self.vocab = json.load(open(model_dir / "vocab_beta.json", encoding="utf-8"))
         self.tokens = {i: t for t, i in self.vocab.items()}
         self.fe = AutoFeatureExtractor.from_pretrained(model_dir)
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -49,14 +49,16 @@ class Ear:
 
     def memory(self):
         """Memory use for the server log: GPU memory held by the model, its peak during the last call, the whole
-        card (other programs use it too), and this process's RAM."""
-        ram = int(next(x for x in open("/proc/self/status") if x.startswith("VmRSS")).split()[1]) / 2**20
+        card (other programs use it too), and this process's RAM (Linux only)."""
+        proc = Path("/proc/self/status")
+        ram = (f"RAM {int(next(x for x in open(proc) if x.startswith('VmRSS')).split()[1]) / 2**20:.1f} GB"
+               if proc.exists() else "")
         if self.device != "cuda":
-            return f"RAM {ram:.1f} GB"
+            return ram or "CPU"
         free, total = torch.cuda.mem_get_info()
         return (f"VRAM model {torch.cuda.memory_reserved() / 2**30:.2f} GB (peak this call "
                 f"{torch.cuda.max_memory_allocated() / 2**30:.2f}) · card {(total - free) / 2**30:.1f}/"
-                f"{total / 2**30:.1f} GB · RAM {ram:.1f} GB")
+                f"{total / 2**30:.1f} GB" + (f" · {ram}" if ram else ""))
 
     def _hear(self, wav):
         feats = self.fe(wav, sampling_rate=SR, return_tensors="pt").input_features

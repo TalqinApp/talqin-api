@@ -110,7 +110,7 @@ def main():
 
     # 3. Reciter mistakes tagged by reviewers: is the word flagged?
     index = {ref.split("-")[0]: i for i, ref in enumerate(Q.ref)}
-    rows = [r for r in csv.DictReader(open(DATA / "kaggle" / "match" / "mistakes.csv"))
+    rows = [r for r in csv.DictReader(open(DATA / "kaggle" / "match" / "mistakes.csv", encoding="utf-8"))
             if r["words"].split("..")[0] in index]  # the matcher names basmala / isti'adha words differently
     caught = 0
     for r in rows:
