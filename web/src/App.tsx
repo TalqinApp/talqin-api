@@ -1,23 +1,44 @@
 // The page: follow a recitation, find an ayah by reciting it, or recite from memory with mistakes shown.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  BookIcon, CheckIcon, ExpandIcon, EyeIcon, EyeOffIcon, InfoIcon, Logo, MicIcon, NextIcon, PrevIcon,
+  SearchIcon, ShrinkIcon, StopIcon, UploadIcon,
+} from './icons'
+import { hideLoader } from './loader'
 import MistakePopup, { type Popup } from './MistakePopup'
 import PlayButtons from './PlayButtons'
 import QuranText from './QuranText'
 import type { Extra, Mode, QuranData, Verdict, WordVerdict } from './types'
 import { useRecitation } from './useRecitation'
 
-const TABS: [Mode, string, string][] = [
-  ['track', 'تتبّع التلاوة', 'اتلُ من أي موضع (أو ارفع ملفًا) وسيتبعك النص كلمةً كلمة.'],
-  ['find', 'ابحث عن آية', 'اتلُ آيةً أو بضع كلمات، ويُحدَّد موضعها من المصحف.'],
-  ['memorize', 'التسميع وكشف الأخطاء', 'النص مخفي؛ تظهر كل كلمة عند تلاوتها، ملوّنةً إن كان فيها خطأ.'],
+const TABS: { mode: Mode; label: string; short: string; help: string; Icon: (p: { className?: string }) => JSX.Element }[] = [
+  { mode: 'track', label: 'تتبّع التلاوة', short: 'تتبّع', help: 'اتلُ من أي موضع (أو ارفع ملفًا) وسيتبعك النص كلمةً كلمة.', Icon: BookIcon },
+  { mode: 'find', label: 'ابحث عن آية', short: 'ابحث', help: 'اتلُ آيةً أو بضع كلمات، ويُحدَّد موضعها من المصحف.', Icon: SearchIcon },
+  { mode: 'memorize', label: 'التسميع وكشف الأخطاء', short: 'التسميع', help: 'النص مخفي؛ تظهر كل كلمة عند تلاوتها، ملوّنةً إن كان فيها خطأ.', Icon: EyeOffIcon },
 ]
 const COUNTS: [Verdict, string, string][] = [
-  ['ok', 'صحيحة', 'bg-emerald-100 text-emerald-800'],
-  ['tashkeel', 'تشكيل', 'bg-red-100 text-red-700'],
-  ['letter', 'حرف', 'bg-red-200 text-red-900'],
-  ['missing', 'متروكة', 'bg-gray-200 text-gray-600'],
-  ['unsure', 'غير متأكد', 'bg-amber-100 text-amber-900'],
+  ['ok', 'صحيحة', 'bg-emerald-50 text-emerald-800 ring-emerald-200'],
+  ['tashkeel', 'تشكيل', 'bg-red-50 text-red-700 ring-red-200'],
+  ['letter', 'حرف', 'bg-red-100 text-red-900 ring-red-300'],
+  ['missing', 'متروكة', 'bg-gray-100 text-gray-600 ring-gray-200'],
+  ['unsure', 'غير متأكد', 'bg-amber-50 text-amber-900 ring-amber-200'],
 ]
+const STATUS = {
+  idle: ['جاهز', 'bg-gray-400'],
+  mic: ['يستمع…', 'bg-red-500 animate-pulse'],
+  file: ['يحلّل الملف…', 'bg-amber-500 animate-pulse'],
+  finishing: ['ينهي آخر مقطع…', 'bg-amber-500 animate-pulse'],
+}
+const TOOL = 'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition hover:bg-white disabled:opacity-40'
+
+function Empty({ icon, text }: { icon: ReactNode; text: string }) {
+  return (
+    <div className="flex flex-col items-center gap-3 py-12 text-center">
+      <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700">{icon}</span>
+      <p className="text-gray-500">{text}</p>
+    </div>
+  )
+}
 
 export default function App() {
   const [quran, setQuran] = useState<QuranData | null>(null)
@@ -52,6 +73,9 @@ export default function App() {
     fetch('/api/quran').then((res) => res.json()).then(setQuran)
     fetch('/api/info').then((res) => res.json()).then(setInfo)
   }, [])
+  useEffect(() => {
+    if (quran) hideLoader()
+  }, [quran])
 
   useEffect(() => {
     try {
@@ -157,42 +181,70 @@ export default function App() {
   )
   const onExtra = useCallback((x: Extra) => setPopup({ kind: 'extra', x }), [])
 
-  if (!quran) return <p className="p-10 text-center text-gray-500">جارٍ تحميل المصحف…</p>
+  if (!quran) return null // the logo loader covers the page meanwhile
   const name = (s: number) => quran.surahs[s - 1][1]
   const busy = r.status !== 'idle'
   const counts = new Map<Verdict, number>()
   for (const v of shown.verdicts.values()) counts.set(v.v, (counts.get(v.v) ?? 0) + 1)
+  const tab = TABS.find((t) => t.mode === mode)!
+  const [statusText, statusDot] = STATUS[r.status]
+  const startButton = (size: string) =>
+    r.status === 'mic' ? (
+      <button onClick={r.stop} className={`btn-danger ${size}`}><StopIcon className="h-4 w-4" /> إيقاف</button>
+    ) : (
+      <button onClick={() => r.start(startWord())} disabled={busy} className={`btn-primary ${size}`}><MicIcon /> ابدأ التلاوة</button>
+    )
 
   return (
     <div className="min-h-screen" dir="rtl">
-      <header className="border-b bg-white">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
-          <h1 className="text-xl font-bold text-emerald-800">تلقين · مختبر التلاوة</h1>
+      <header className="border-b border-emerald-100/60 bg-white/85 backdrop-blur-xl">
+        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-3 px-4">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-700 text-white shadow-lg shadow-emerald-900/15 ring-1 ring-emerald-500/20">
+              <Logo className="h-6 w-6" />
+            </span>
+            <div className="leading-tight">
+              <p className="text-xl font-bold tracking-tight text-emerald-700">تلقين</p>
+              <p className="text-xs text-gray-500">مختبر التلاوة · رواية ورش</p>
+            </div>
+          </div>
           {info && (
-            <span className="rounded-full bg-gray-100 px-3 py-1 text-xs text-gray-600" dir="ltr">
-              {info.model} · {info.device === 'cuda' ? 'GPU' : 'CPU'}
+            <span className="flex items-center gap-2 rounded-full border border-emerald-100 bg-emerald-50/60 px-3 py-1.5 text-xs text-emerald-900"
+              dir="ltr" title="يعمل النموذج على جهازك">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              <span className="hidden sm:inline">{info.model}</span>
+              <span className="rounded-full bg-white px-1.5 py-0.5 font-bold text-emerald-700">{info.device === 'cuda' ? 'GPU' : 'CPU'}</span>
             </span>
           )}
         </div>
       </header>
 
       <main className="mx-auto max-w-5xl space-y-4 p-4">
-        <nav className="grid grid-cols-3 gap-2">
-          {TABS.map(([m, label]) => (
-            <button key={m} onClick={() => setMode(m)}
-              className={`rounded-xl px-3 py-3 text-sm font-bold sm:text-base ${mode === m ? 'bg-emerald-700 text-white' : 'bg-white text-gray-700 hover:bg-emerald-50'}`}>
-              {label}
+        <nav className="card grid grid-cols-3 gap-1 p-1.5">
+          {TABS.map((t) => (
+            <button key={t.mode} onClick={() => setMode(t.mode)}
+              className={`flex items-center justify-center gap-2 rounded-xl px-2 py-2.5 text-sm font-bold transition sm:text-base ${
+                mode === t.mode
+                  ? 'bg-emerald-700 text-white shadow-[0_8px_16px_-10px_rgba(4,120,87,0.9)]'
+                  : 'text-gray-600 hover:bg-emerald-50 hover:text-emerald-800'
+              }`}>
+              <t.Icon className="hidden h-5 w-5 sm:block" />
+              <span className="sm:hidden">{t.short}</span>
+              <span className="hidden sm:inline">{t.label}</span>
             </button>
           ))}
         </nav>
 
-        <section className="space-y-3 rounded-2xl bg-white p-4 shadow-sm">
-          <p className="text-sm text-gray-600">{TABS.find(([m]) => m === mode)![2]}</p>
+        <section className="card space-y-4 p-4 sm:p-5">
+          <p className="flex items-start gap-2 text-sm text-gray-600">
+            <InfoIcon className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+            {tab.help}
+          </p>
           {mode !== 'find' && (
             <div className="flex flex-wrap items-center gap-2 text-sm">
-              <label className="text-gray-600">البداية:</label>
+              <label className="font-bold text-gray-700">البداية</label>
               <select value={sura} onChange={(e) => { setSura(Number(e.target.value)); setAyah(1); goTo(Number(e.target.value), 1) }} disabled={busy}
-                className="rounded-lg border px-2 py-1.5">
+                className="rounded-xl border border-gray-200 bg-white px-3 py-2 focus:border-emerald-400 disabled:opacity-60">
                 <option value={0}>تُحدَّد تلقائيًا من تلاوتك</option>
                 {quran.surahs.map(([n, nm]) => <option key={n} value={n}>{n}. {nm}</option>)}
               </select>
@@ -205,64 +257,68 @@ export default function App() {
                       setAyah(a)
                       goTo(sura, a)
                     }}
-                    className="w-20 rounded-lg border px-2 py-1.5" />
+                    className="w-20 rounded-xl border border-gray-200 px-3 py-2 focus:border-emerald-400 disabled:opacity-60" />
                 </>
               )}
               {mode === 'memorize' && (
-                <label className="mr-auto flex items-center gap-1.5 text-gray-600">
-                  <input type="checkbox" checked={showText} onChange={(e) => setShowText(e.target.checked)} /> إظهار النص
+                <label className="mr-auto flex cursor-pointer items-center gap-2 text-gray-700">
+                  <input type="checkbox" checked={showText} onChange={(e) => setShowText(e.target.checked)} className="h-4 w-4 accent-emerald-700" />
+                  إظهار النص
                 </label>
               )}
             </div>
           )}
           <div className="flex flex-wrap items-center gap-2">
-            {r.status === 'mic' ? (
-              <button onClick={r.stop} className="rounded-xl bg-red-600 px-5 py-2.5 font-bold text-white hover:bg-red-700">⏹ إيقاف</button>
-            ) : (
-              <button onClick={() => r.start(startWord())} disabled={busy}
-                className="rounded-xl bg-emerald-600 px-5 py-2.5 font-bold text-white hover:bg-emerald-700 disabled:opacity-50">
-                🎙️ ابدأ التلاوة
-              </button>
-            )}
-            <label className={`cursor-pointer rounded-xl bg-gray-100 px-5 py-2.5 font-bold text-gray-700 hover:bg-gray-200 ${busy ? 'pointer-events-none opacity-50' : ''}`}>
-              📁 ملف صوتي
+            {startButton('px-5 py-2.5 text-base')}
+            <label className={`btn-soft cursor-pointer px-5 py-2.5 text-base ${busy ? 'pointer-events-none opacity-40' : ''}`}>
+              <UploadIcon /> ملف صوتي
               <input type="file" accept="audio/*" className="hidden"
                 onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void r.start(startWord(), f) }} />
             </label>
-            <span className="mr-2 text-sm text-gray-600">
-              {r.status === 'mic' && <span className="ml-1 inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" />}
-              {{ idle: 'جاهز', mic: 'يستمع…', file: 'يحلّل الملف…', finishing: 'ينهي آخر مقطع…' }[r.status]}
-              {place && ` · سورة ${name(place[1])}${place[2] ? ` · الآية ${place[2]}` : ' · البسملة'} · صفحة ${index.pageOf(shown.current!)[0]}`}
+            <span className="mr-auto flex flex-wrap items-center gap-2 text-sm">
+              <span className="inline-flex items-center gap-2 rounded-full bg-gray-100 px-3 py-1.5 text-gray-700">
+                <span className={`h-2 w-2 rounded-full ${statusDot}`} />
+                {statusText}
+              </span>
+              {place && (
+                <span className="rounded-full bg-emerald-50 px-3 py-1.5 font-bold text-emerald-800">
+                  سورة {name(place[1])} · {place[2] ? `الآية ${place[2]}` : 'البسملة'} · صفحة {index.pageOf(shown.current!)[0]}
+                </span>
+              )}
             </span>
           </div>
           {r.fileUrl && (
             <div className="flex flex-wrap items-center gap-2">
               <audio ref={audio} src={r.fileUrl} controls className="h-10 flex-1" />
               {clock !== Infinity && !showAll && (
-                <button onClick={() => { audio.current?.pause(); setShowAll(true) }} className="rounded-lg bg-gray-100 px-3 py-2 text-sm hover:bg-gray-200">
-                  عرض كل النتائج
-                </button>
+                <button onClick={() => { audio.current?.pause(); setShowAll(true) }} className="btn-soft">عرض كل النتائج</button>
               )}
             </div>
           )}
-          {r.error && <p className="rounded-lg bg-red-50 p-2 text-sm text-red-700">{r.error}</p>}
+          {r.error && (
+            <p className="flex items-center gap-2 rounded-xl bg-red-50 p-3 text-sm text-red-700">
+              <InfoIcon className="h-4 w-4 shrink-0" />
+              {r.error}
+            </p>
+          )}
         </section>
 
         {mode === 'find' ? (
-          <section className="space-y-3 rounded-2xl bg-white p-4 shadow-sm">
+          <section className="card space-y-3 p-4 sm:p-5">
             {r.candidates.length === 0 ? (
-              <p className="py-10 text-center text-gray-500">{busy ? 'اتلُ بضع كلمات…' : 'اضغط «ابدأ التلاوة» ثم اتلُ آية أو بضع كلمات.'}</p>
+              <Empty icon={<SearchIcon className="h-7 w-7" />}
+                text={busy ? 'اتلُ بضع كلمات…' : 'اضغط «ابدأ التلاوة» ثم اتلُ آية أو بضع كلمات.'} />
             ) : (
               <>
                 <p className="text-sm text-gray-600">المواضع المحتملة (اضغط على الموضع الصحيح لمتابعة التلاوة منه):</p>
                 {r.candidates.map((c) => (
                   <button key={`${c.w0}-${c.w1}`} onClick={() => { r.seek(c.w1 + 1); setMode('track') }}
-                    className="block w-full rounded-xl border p-3 text-right hover:bg-emerald-50">
+                    className="block w-full rounded-2xl border border-gray-200 p-4 text-right transition hover:border-emerald-300 hover:bg-emerald-50/50">
                     <div className="flex items-center justify-between text-sm">
                       <span className="font-bold text-emerald-800">
                         سورة {name(c.sura)} · {c.ayah ? `الآية ${c.ayah}${c.ayah_end !== c.ayah ? `–${c.ayah_end}` : ''}` : 'البسملة'}
                       </span>
-                      <span className="text-gray-500">{Math.round(c.score * 100)}%</span>
+                      <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600">{Math.round(c.score * 100)}%</span>
                     </div>
                     <p className="mt-1 font-quran text-2xl leading-loose">
                       {quran.words.slice(c.w0, Math.min(c.w1, c.w0 + 14) + 1).map((x) => x[0]).join(' ')}
@@ -273,67 +329,77 @@ export default function App() {
             )}
           </section>
         ) : (
-          <section ref={textBox} className={`space-y-3 bg-white p-4 shadow-sm ${fullscreen ? 'overflow-y-auto' : 'rounded-2xl'}`}>
+          <section ref={textBox} className={`card space-y-3 p-4 sm:p-5 ${fullscreen ? 'overflow-y-auto rounded-none' : ''}`}>
             {popup && <MistakePopup popup={popup} clip={r.clip} onClose={() => setPopup(null)} />}
             {r.found != null && (
-              <p className="rounded-lg bg-emerald-50 p-2 text-sm text-emerald-800">
-                ✓ تعرّفنا على الموضع: سورة {name(quran.words[r.found][1])} · الآية {quran.words[r.found][2] || 1}
+              <p className="flex items-center gap-2 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">
+                <CheckIcon className="h-4 w-4 shrink-0" />
+                تعرّفنا على الموضع: سورة {name(quran.words[r.found][1])} · الآية {quran.words[r.found][2] || 1}
               </p>
             )}
             {guess && (
-              <p className="rounded-lg bg-amber-50 p-2 text-sm text-amber-800">
-                الموضع المحتمل: سورة {name(guess.sura)} · {guess.ayah ? `الآية ${guess.ayah}` : 'البسملة'} ({Math.round(guess.score * 100)}%)،
-                لم يتأكد بعد، استمر في التلاوة…
+              <p className="flex items-center gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
+                <SearchIcon className="h-4 w-4 shrink-0" />
+                <span>
+                  الموضع المحتمل: سورة {name(guess.sura)} · {guess.ayah ? `الآية ${guess.ayah}` : 'البسملة'} ({Math.round(guess.score * 100)}%)،
+                  لم يتأكد بعد، استمر في التلاوة…
+                </span>
               </p>
             )}
             {r.pieces.some((p) => p.special) && (
               <div className="flex gap-2 text-sm">
-                {r.pieces.some((p) => p.special === 'istiadha') && <span className="rounded-full bg-emerald-50 px-3 py-1 text-emerald-800">✓ الاستعاذة</span>}
-                {r.pieces.some((p) => p.special === 'basmala') && <span className="rounded-full bg-emerald-50 px-3 py-1 text-emerald-800">✓ البسملة</span>}
+                {r.pieces.some((p) => p.special === 'istiadha') && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-emerald-800"><CheckIcon className="h-3.5 w-3.5" /> الاستعاذة</span>
+                )}
+                {r.pieces.some((p) => p.special === 'basmala') && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-emerald-800"><CheckIcon className="h-3.5 w-3.5" /> البسملة</span>
+                )}
               </div>
             )}
             {mode === 'memorize' && (
-              <div className="flex flex-wrap gap-2 text-sm">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
                 {COUNTS.map(([v, label, cls]) => (
-                  <span key={v} className={`rounded-full px-3 py-1 ${cls}`}>{label}: {counts.get(v) ?? 0}</span>
+                  <span key={v} className={`rounded-full px-3 py-1 ring-1 ${cls}`}>{label} <b>{counts.get(v) ?? 0}</b></span>
                 ))}
-                <span className="rounded-full bg-orange-100 px-3 py-1 text-orange-800">زائدة: {shown.extras.length}</span>
-                <span className="mr-auto self-center text-xs text-gray-500">اضغط على كلمة ملوّنة لترى التفاصيل وتسمع تلاوتك</span>
+                <span className="rounded-full bg-orange-50 px-3 py-1 text-orange-800 ring-1 ring-orange-200">زائدة <b>{shown.extras.length}</b></span>
+                <span className="mr-auto text-xs text-gray-500">اضغط على كلمة ملوّنة لترى التفاصيل وتسمع تلاوتك</span>
               </div>
             )}
             {page ? (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2 text-sm">
-                  <button onClick={() => setManualPage(Math.max(1, page - 1))} disabled={page === 1}
-                    className="rounded-lg bg-gray-100 px-3 py-1.5 hover:bg-gray-200 disabled:opacity-40">→ السابقة</button>
-                  <span className="font-bold text-emerald-800">
-                    صفحة {page} · الجزء {index.pageOf(index.page.get(page)![0])[1]} · سورة {name(quran.words[index.page.get(page)![0]][1])}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3 text-sm">
+                  <button onClick={() => setManualPage(Math.max(1, page - 1))} disabled={page === 1} className="btn-soft">
+                    <PrevIcon className="h-4 w-4" /> السابقة
+                  </button>
+                  <span className="flex-1 text-center font-bold text-emerald-800">
+                    صفحة {page}
+                    <span className="font-normal text-gray-500">
+                      {' '}· الجزء {index.pageOf(index.page.get(page)![0])[1]} · سورة {name(quran.words[index.page.get(page)![0]][1])}
+                    </span>
                   </span>
-                  <span className="flex items-center gap-1">
-                    {fullscreen && (r.status === 'mic' ? (
-                      <button onClick={r.stop} className="ml-2 rounded-lg bg-red-600 px-3 py-1.5 font-bold text-white hover:bg-red-700">⏹ إيقاف</button>
-                    ) : (
-                      <button onClick={() => r.start(startWord())} disabled={busy}
-                        className="ml-2 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-700 disabled:opacity-50">🎙️ ابدأ</button>
-                    ))}
+                  <span className="order-last flex w-full flex-wrap items-center justify-center gap-2 sm:order-none sm:w-auto">
+                    {fullscreen && startButton('py-1.5')}
                     {fullscreen && mode === 'memorize' && (
-                      <button onClick={() => setShowText((s) => !s)} className="ml-2 rounded-lg bg-gray-100 px-3 py-1.5 hover:bg-gray-200">
+                      <button onClick={() => setShowText((s) => !s)} className="btn-soft py-1.5">
+                        {showText ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
                         {showText ? 'إخفاء النص' : 'إظهار النص'}
                       </button>
                     )}
-                    <button onClick={() => setFontRem((f) => Math.max(1.25, f - 0.25))} title="تصغير الخط"
-                      className="rounded-lg bg-gray-100 px-3 py-1.5 hover:bg-gray-200">A−</button>
-                    <button onClick={() => setFontRem((f) => Math.min(4, f + 0.25))} title="تكبير الخط"
-                      className="rounded-lg bg-gray-100 px-3 py-1.5 text-base font-bold hover:bg-gray-200">A+</button>
-                    <button onClick={() => (fullscreen ? document.exitFullscreen() : textBox.current?.requestFullscreen())}
-                      title={fullscreen ? 'الخروج من ملء الشاشة' : 'ملء الشاشة'}
-                      className="rounded-lg bg-gray-100 px-3 py-1.5 hover:bg-gray-200">{fullscreen ? '⤡' : '⛶'}</button>
-                    <button onClick={() => setManualPage(Math.min(604, page + 1))} disabled={page === 604}
-                      className="mr-2 rounded-lg bg-gray-100 px-3 py-1.5 hover:bg-gray-200 disabled:opacity-40">التالية ←</button>
+                    <span className="inline-flex items-center rounded-xl bg-gray-100 p-0.5">
+                      <button onClick={() => setFontRem((f) => Math.max(1.25, f - 0.25))} title="تصغير الخط" className={TOOL}>A−</button>
+                      <button onClick={() => setFontRem((f) => Math.min(4, f + 0.25))} title="تكبير الخط" className={`${TOOL} font-bold`}>A+</button>
+                      <button onClick={() => (fullscreen ? document.exitFullscreen() : textBox.current?.requestFullscreen())}
+                        title={fullscreen ? 'الخروج من ملء الشاشة' : 'ملء الشاشة'} className={TOOL}>
+                        {fullscreen ? <ShrinkIcon className="h-4 w-4" /> : <ExpandIcon className="h-4 w-4" />}
+                      </button>
+                    </span>
                   </span>
+                  <button onClick={() => setManualPage(Math.min(604, page + 1))} disabled={page === 604} className="btn-soft">
+                    التالية <NextIcon className="h-4 w-4" />
+                  </button>
                 </div>
                 {manualPage != null && followPage != null && manualPage !== followPage && (
-                  <button onClick={() => setManualPage(null)} className="w-full rounded-lg bg-amber-50 py-1.5 text-sm text-amber-800 hover:bg-amber-100">
+                  <button onClick={() => setManualPage(null)} className="w-full rounded-xl bg-amber-50 py-2 text-sm text-amber-800 transition hover:bg-amber-100">
                     العودة إلى موضع التلاوة (صفحة {followPage})
                   </button>
                 )}
@@ -343,19 +409,21 @@ export default function App() {
                   fontRem={fontRem} onWord={onWord} onExtra={onExtra} />
               </>
             ) : (
-              <p className="py-10 text-center text-gray-500">
-                {r.candidates.length ? 'لم يتحدد الموضع بعد، استمر في التلاوة…' : 'ابدأ التلاوة وسيظهر النص هنا.'}
-              </p>
+              <Empty icon={<BookIcon className="h-7 w-7" />}
+                text={r.candidates.length ? 'لم يتحدد الموضع بعد، استمر في التلاوة…' : 'ابدأ التلاوة وسيظهر النص هنا.'} />
             )}
           </section>
         )}
 
         {r.pieces.length > 0 && (
-          <details className="rounded-2xl bg-white p-4 text-sm shadow-sm">
-            <summary className="cursor-pointer text-gray-600">ما سمعه النموذج في كل مقطع ({r.pieces.length})</summary>
-            <ul className="mt-2 space-y-1">
+          <details className="card group p-4 text-sm sm:p-5">
+            <summary className="flex cursor-pointer list-none items-center justify-between font-bold text-gray-700">
+              <span>ما سمعه النموذج في كل مقطع <span className="font-normal text-gray-400">({r.pieces.length})</span></span>
+              <NextIcon className="h-4 w-4 text-gray-400 transition group-open:-rotate-90" />
+            </summary>
+            <ul className="mt-3 divide-y divide-gray-100">
               {r.pieces.map((p, i) => (
-                <li key={i} className="flex gap-3">
+                <li key={i} className="flex items-center gap-3 py-2">
                   <span className="w-14 shrink-0"><PlayButtons id={`piece-${i}`} clip={() => r.clip(p.t0, p.t1)} /></span>
                   <span className="w-24 shrink-0 text-gray-400" dir="ltr">{p.t0.toFixed(1)}–{p.t1.toFixed(1)}s</span>
                   <span className="w-40 shrink-0 text-gray-600">
@@ -369,6 +437,10 @@ export default function App() {
           </details>
         )}
       </main>
+
+      <footer className="px-4 pb-8 pt-2 text-center text-xs text-gray-400">
+        يعمل كل شيء على جهازك: لا يُرسَل صوتك إلى أي خادم خارجي.
+      </footer>
     </div>
   )
 }
