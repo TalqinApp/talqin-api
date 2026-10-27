@@ -1,0 +1,205 @@
+"""One recitation (live mic or an audio file), run in its own thread: audio in, results out through send().
+
+Flow: the pause detector cuts the audio -> at each pause the model hears the piece -> locate.py places it in
+the Quran -> checker.py gives every word a verdict. While the person speaks (mic only) the model re-hears the
+last seconds about every 0.8 s, to move the "you are here" marker (or, while the place is unknown, to show
+the likely ayahs).
+"""
+import queue
+import time
+import traceback
+from collections import Counter
+
+import edlib
+
+from .asr import SR, Ear
+from .checker import check, stops_of, to_arabic
+from .locate import Locator
+from .quran import Quran
+from .vad import Pieces
+
+INTERIM_S = 0.8  # mic: how often the marker moves
+TAIL_S = 8  # mic: seconds re-heard to move it (longer costs more than it helps)
+SKIP_MAX = 40  # words jumped over that count as skipped; further is moving to another place
+
+
+def log(*lines):
+    """What the model is doing, in the terminal that runs the server."""
+    print(time.strftime("%H:%M:%S"), lines[0], *(f"\n         {x}" for x in lines[1:]), flush=True)
+
+
+class Engine:
+    """Everything loaded once for the whole server."""
+
+    def __init__(self):
+        self.ear = Ear()
+        self.quran = Quran(self.ear.vocab)
+        self.loc = Locator(self.quran)
+        self.istiadha = self.quran.encode(" ".join(t for _, t in self.quran.istiadha).split())
+        log(f"model {self.ear.name} loaded on {self.ear.device}: {self.ear.memory()}")
+
+    def where(self, w0, w1):
+        """'البقرة 2:5–2:6' for the log."""
+        Q = self.quran
+        return f"{Q.surahs[Q.sura[w0] - 1][1]} {Q.sura[w0]}:{Q.ayah[w0]}–{Q.sura[w1]}:{Q.ayah[w1]}"
+
+
+class Session:
+    def __init__(self, engine, send):
+        self.e, self.send = engine, send
+        self.inbox = queue.Queue()  # ("audio", float32 array) / ("control", dict) / ("close", None)
+        self.start({})
+
+    def start(self, msg):
+        self.source = msg.get("source", "mic")
+        self.pieces, self.heard_s, self.next_interim = Pieces(), 0.0, INTERIM_S
+        self.at(msg.get("word"))
+
+    def at(self, w):
+        """The reciter is about to say word w (None: the place is unknown)."""
+        self.pos = self.e.quran.word_start[w] if w is not None else None
+        self.last_word = w - 1 if w is not None else None
+        self.recent = []  # sounds of the last unplaced pieces, searched together with the next one
+
+    def run(self):
+        while True:
+            kind, data = self.inbox.get()
+            if kind == "close":
+                return
+            try:
+                self.handle(kind, data)
+            except Exception as ex:  # keep the session alive; show the problem on the page
+                traceback.print_exc()
+                self.send({"type": "error", "message": repr(ex)})
+
+    def handle(self, kind, data):
+        if kind == "audio":
+            self.heard_s += len(data) / SR
+            for p in self.pieces.feed(data):
+                self.final(p)
+            if self.source == "mic" and self.heard_s >= self.next_interim and self.inbox.qsize() < 3:
+                self.next_interim = self.heard_s + INTERIM_S
+                self.interim()
+        elif data["type"] == "start":
+            self.start(data)
+            log(f"── start: {self.source}, place {'unknown' if self.pos is None else self.e.where(data['word'], data['word'])}")
+            self.send({"type": "started"})
+        elif data["type"] == "stop":
+            for p in self.pieces.flush():
+                self.final(p)
+            log(f"── stop after {self.heard_s:.1f} s of audio")
+            self.send({"type": "done"})
+        elif data["type"] == "seek":
+            self.at(data["word"])
+
+    def place_json(self, p):
+        Q = self.e.quran
+        return {"w0": p.w0, "w1": p.w1, "sura": Q.sura[p.w0], "ayah": Q.ayah[p.w0], "ayah_end": Q.ayah[p.w1],
+                "score": p.score}
+
+    def interim(self):
+        cur = self.pieces.current()
+        if cur is None or len(cur[0]) < 0.6 * SR:
+            return
+        tail = cur[0][-TAIL_S * SR:]
+        t = time.time()
+        heard, _, _ = self.e.ear.hear(tail)
+        took = time.time() - t
+        if len(heard) < 4:
+            return
+        Q, q = self.e.quran, self.e.quran.encode(heard)
+        if self.pos is not None:
+            p = self.e.loc.follow(q, self.pos)
+            if p.score >= 0.55:  # several places fit: follow names the nearest, reading on first
+                # "said": the words just recited, shown at once in memorize mode; only when the place is sure,
+                # so a guess at the next ayah never uncovers it.
+                self.send({"type": "interim", "word": p.w1, "said": None if p.maybe else [p.w0, p.w1]})
+                log(f"live   last {len(tail) / SR:.1f} s heard in {took:.2f} s → at {self.e.where(p.w1, p.w1)} «{Q.text[p.w1]}»"
+                    + (f"  (also fits: {', '.join(f'{self.e.where(w, w)} «{Q.text[w]}»' for w in p.maybe[1:])})" if p.maybe else ""))
+        elif len(q) >= 10:
+            found, cands = self.find(q)
+            if found:  # placed while still speaking: the page and the marker follow from now on, no pause needed
+                self.at(found.w0)
+                self.send({"type": "interim", "word": found.w1, "said": [found.w0, found.w1], "found": True})
+                log(f"live   last {len(tail) / SR:.1f} s heard in {took:.2f} s → FOUND {self.e.where(found.w0, found.w1)}"
+                    f" «{Q.text[found.w1]}»")
+                return
+            self.send({"type": "interim", "candidates": [self.place_json(c) for c in cands]})
+            log(f"live   last {len(tail) / SR:.1f} s heard in {took:.2f} s → maybe "
+                + ", ".join(f"{self.e.where(c.w0, c.w1)} ({c.score:.0%})" for c in cands[:3]))
+
+    def istiadha_end(self, heard):
+        """How many of the heard sounds are an isti'adha at the start of the piece (0: none)."""
+        q, ist = self.e.quran.encode(heard), self.e.istiadha
+        if len(q) < 0.7 * len(ist):
+            return 0
+        m = edlib.align(ist, q[:len(ist) + 6], mode="HW", task="locations")
+        a, b = m["locations"][0]
+        return b + 1 if m["editDistance"] <= 0.25 * len(ist) and a <= 3 else 0
+
+    def final(self, p):
+        t = time.time()
+        heard, conf, times = self.e.ear.hear(p.audio)
+        took = time.time() - t
+        if not heard:  # a click or a breath: nothing to show
+            return
+        times = [round(p.t0 + t, 3) for t in times]
+        msg = {"type": "piece", "t0": round(p.t0, 3), "t1": round(p.t1, 3), "heard": to_arabic(heard)}
+        k = self.istiadha_end(heard)
+        if k:
+            msg["special"] = "istiadha"
+            heard, conf, times = heard[k:], conf[k:], times[k:]
+        if len(heard) >= 4:
+            self.judge(heard, conf, times, p, msg)
+        self.send(msg)
+        Q = self.e.quran
+        where = self.e.where(msg["w0"], msg["w1"]) if "w0" in msg else msg.get("special") or "place unknown"
+        verdicts = Counter(x["v"] for x in msg.get("words", []))
+        flags = [f"«{Q.text[x['w']]}» {x['v']}: {x['exp']} → {x['got'] or '—'} ({x['conf']}%)"
+                 for x in msg.get("words", []) if x["v"] != "ok"]
+        log(f"PIECE  {p.t0:.1f}–{p.t1:.1f} s ({p.t1 - p.t0:.1f} s of audio) heard in {took:.2f} s → {where}"
+            + (f"{' (found)' if msg.get('found') else ''} · " + ", ".join(f"{v} {n}" for v, n in verdicts.items())
+               if verdicts else ""),
+            f"heard: {msg['heard']}", *flags, self.e.ear.memory())
+
+    def find(self, q):
+        """Whole-Quran search: (a clear place or None, the candidates to show)."""
+        L = self.e.loc
+        cands = L.candidates(q)
+        if L.clear(cands, len(q)):
+            return cands[0], cands
+        if self.recent:  # a short or common piece: search again with the pieces just before it
+            ctx = "".join(self.recent) + q
+            wide = L.candidates(ctx)
+            if L.clear(wide, len(ctx)):
+                return L.follow(q, self.e.quran.word_start[wide[0].w0]), wide
+        return None, cands
+
+    def judge(self, heard, conf, times, p, msg):
+        Q, L = self.e.quran, self.e.loc
+        q = Q.encode(heard)
+        place = L.follow(q, self.pos) if self.pos is not None else None
+        if place is None or place.score < 0.6:  # unknown or lost: search the whole Quran
+            found, cands = self.find(q)
+            msg["candidates"] = [self.place_json(c) for c in cands]
+            if found and (place is None or found.score >= place.score + 0.15):
+                place = found
+                msg["found"] = True
+            elif cands and cands[0].score >= 0.7 and not any(Q.ayah[w] for w in range(cands[0].w0, cands[0].w1 + 1)):
+                place, msg["special"] = None, "basmala"  # said before any surah: tells nothing about the place
+            elif place is not None and (place.score < 0.45 or len(q) < 12):
+                place = None  # a short piece that fits this badly is noise (humming, a cough), not recitation
+        if place is None:
+            if msg.get("special") != "basmala" or self.pos is None:
+                self.recent = (self.recent + [q])[-2:]
+            return
+        self.recent = []
+        w0, w1 = place.w0, place.w1
+        if self.last_word is not None and self.last_word + 1 < w0 <= self.last_word + SKIP_MAX and not msg.get("found"):
+            msg["skipped"] = [w for w in range(self.last_word + 1, w0) if Q.ayah[w]]  # basmala is optional
+        words, extras = check(Q, heard, conf, times, w0, Q.forms(w0, w1), round(p.t1, 3))
+        stops = stops_of(words, p.silences, w0, w1)
+        if stops:
+            words, extras = check(Q, heard, conf, times, w0, Q.forms(w0, w1, stops), round(p.t1, 3))
+        msg.update(w0=w0, w1=w1, score=place.score, words=words, extras=extras)
+        self.pos, self.last_word = Q.word_start[w1] + len(Q.toks[w1]), w1

@@ -1,0 +1,114 @@
+# Talqin Web
+
+AI Quran recitation recognition and mistake detection for the Warsh reading.
+
+التعرّف على تلاوة القرآن الكريم برواية ورش عن نافع (طريق الأزرق): تتبّع التلاوة مباشرةً، ومعرفة الآية من التلاوة، وكشف الأخطاء في الكلمات والحروف والتشكيل.
+
+A local web app that uses the Talqin Warsh model, a speech recognition model for the Quran in the Warsh reading. It runs the model on your own computer and adds what is needed around it: pause detection, finding the place in the Quran, the mistake checker, and the web page.
+
+## What it does
+
+- Follow a recitation, from the microphone or an audio file, word by word, with the surah, ayah and Mushaf page.
+- Find an ayah by reciting a few words of it.
+- Recite from memory: the text is hidden and each word appears as you recite it. Missed words, wrong letters and wrong tashkeel are marked. Tap a marked word to see the correct form and hear your own recitation of it.
+
+## Requirements
+
+- Linux
+- Python 3.11
+- Node.js 18 or newer (to build the web page)
+- About 3 GB of free RAM
+- Optional: an NVIDIA GPU with about 2 GB of free memory
+
+## Installation
+
+1. Get the code:
+
+   ```
+   git clone <this repo's URL> talqin-warsh
+   cd talqin-warsh
+   ```
+
+2. Create a Python environment and activate it:
+
+   ```
+   python3 -m venv .venv
+   source .venv/bin/activate
+   ```
+
+3. Install PyTorch, the build for your machine:
+
+   ```
+   # CPU only
+   pip install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+
+   # NVIDIA GPU (CUDA 12.4, driver 525 or newer)
+   pip install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+   ```
+
+4. Install the rest:
+
+   ```
+   pip install -r requirements.txt
+   ```
+
+5. Download the Talqin Warsh (link coming soon) into `models/talqin_model_v1_0/` (this is the first version). The folder needs four files: `config.json`, `model.safetensors`, `vocab_beta.json` and `preprocessor_config.json`.
+
+6. Start it, with the environment still active:
+
+   ```
+   ./run.sh
+   ```
+
+   Then open http://localhost:8000 and allow the microphone.
+
+The first start takes a few minutes: it installs and builds the web page, and builds the Quran index (`data/quran_index.json`). Later starts take a few seconds.
+
+To run another model folder:
+
+```
+MODEL_DIR=/path/to/model ./run.sh
+```
+
+## Speed
+
+Tested on two machines, timing how long the model takes to hear a stretch of recitation:
+
+- NVIDIA GTX 1050 Ti (4 GB): 10 seconds of audio in 0.8 s, 20 seconds in 2.2 s. It uses 1.6 GB of GPU memory and 1.1 GB of RAM.
+- AMD Ryzen 5 3600 (6 cores, CPU only): 10 seconds of audio in 2.4 s, 20 seconds in 6.8 s. It uses 2.9 GB of RAM.
+
+With the GPU, verdicts come about a second after each pause. With the CPU only, they come a few seconds after, and the live "you are here" marker moves less smoothly. Newer GPUs and CPUs are faster.
+
+## How it works
+
+1. Pause detection (`server/vad.py`): the audio is cut at the reciter's pauses, because the model works on pause-to-pause pieces. It uses Silero VAD plus a loudness check, because long madd vowels fool the voice detector.
+2. Hearing (`server/asr.py`): the model writes down the sounds it heard in each piece (60 sounds: letters, doubled letters, short and long vowels), each with a confidence and a time.
+3. Finding the place (`server/locate.py`): the whole Quran is kept as one long string of sounds, and what was heard is searched in it with edlib. While you recite, the search starts from where you were and prefers reading on.
+4. Checking (`server/checker.py`): every word gets a verdict: correct, tashkeel mistake, letter mistake, missing, or unsure (a difference heard with under 80% confidence). Extra words between words are marked too.
+5. Correct readings (`server/quran.py`, `server/labels.py`): a word counts as correct if it matches any correct way of reading it: waqf or wasl at the reciter's stops, the basmala joined to the surah, and the Warsh khilaf options. These come from the Quranic Phonemizer.
+6. Live results (`server/session.py`, `server/main.py`): the page sends the audio over a WebSocket and gets back the current place while you speak, and the verdicts at each pause.
+7. The page (`web/`): React, TypeScript, Vite and Tailwind CSS.
+
+To check the engine on real recitations without a browser, run `python -m server.test_engine`. It needs test recordings that are not part of this repo (see the top of `server/test_engine.py`).
+
+## The model
+
+This app uses the Talqin Warsh model. How the model was built and trained, and its test results, are in its own repo (link coming soon).
+
+## Limits
+
+- Verdicts come at each pause, not word by word.
+- Madd lengths and tajweed rules (tafkhim, imala, ghunna, qalqala) are not judged yet.
+- Only the Warsh reading, Azraq path.
+- Tested on professional reciters. Home microphones and learners have not been tested much yet.
+
+## Credits
+
+- muaalem by obadx, the model the Talqin Warsh model was trained from: https://huggingface.co/obadx/muaalem-model-v3_2 and https://github.com/obadx/quran-muaalem
+- recitations-segmenter by obadx, used to prepare the Talqin Warsh model's training recordings: https://github.com/obadx/recitations-segmenter
+- Quranic Phonemizer by QUD Technologies, for the Warsh sounds of every word: https://github.com/QUD-Technologies/quranic-phonemizer
+- Silero VAD, for pause detection: https://github.com/snakers4/silero-vad
+- edlib, for fast alignment: https://github.com/Martinsos/edlib
+- King Fahd Glorious Quran Printing Complex, for the Warsh Quran text and the Uthmanic Warsh font: https://qurancomplex.gov.sa
+- Almarai font from Google Fonts
+- Hugging Face Transformers, PyTorch, FastAPI, React, Vite and Tailwind CSS

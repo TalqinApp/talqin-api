@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Web build
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+
+# Generated at first run (the Quran index)
+data/quran_index.json
+
+# Model weights (downloaded from Hugging Face, never committed)
+models/
+
+# Local
+.env
+.vscode/
+.idea/
+*.log

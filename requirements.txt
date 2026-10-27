@@ -1,0 +1,9 @@
+# Install PyTorch first, the CPU or GPU build (see README.md), then:  pip install -r requirements.txt
+transformers==4.55.4
+fastapi
+uvicorn[standard]
+soundfile
+numpy
+edlib
+quranic-phonemizer==3.0.1
+silero-vad

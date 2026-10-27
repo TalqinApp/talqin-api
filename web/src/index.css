@@ -1,0 +1,9 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body { font-family: 'Almarai', sans-serif; }
+
+/* The Mushaf text: words flow like a page; a word is a small inline box so its colour reads clearly. */
+.quran-text { font-family: 'UthmanicWarsh', serif; font-size: 2rem; line-height: 2.6; text-align: center; }
+.quran-text .w { padding: 0 0.12em; border-radius: 0.35rem; transition: background-color 0.2s, color 0.2s; }
