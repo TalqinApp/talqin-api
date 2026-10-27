@@ -67,7 +67,7 @@ The first start takes a few minutes: it installs and builds the web page, and bu
 To run another model folder:
 
 ```
-MODEL_DIR=/path/to/model ./run.sh
+./run.sh /path/to/model
 ```
 
 ## Installation on Windows (not tested)

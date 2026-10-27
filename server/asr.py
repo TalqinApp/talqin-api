@@ -1,6 +1,6 @@
 """The model: loads the model folder once and turns 16 kHz audio into the sounds it heard.
 
-This is the only file that knows the model. To run another model folder:  MODEL_DIR=/path/to/model ./run.sh
+This is the only file that knows the model. To run another model folder:  ./run.sh /path/to/model
 """
 import json
 import os
