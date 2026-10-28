@@ -2,7 +2,7 @@
 never trained on, then reciter mistakes found by human reviewers.
 
 The recordings are not part of this repo. TEST_DATA is the folder that holds reciters_flac/ and
-kaggle/match/mistakes.csv (default: ../quran_warsh_asr/data).
+asr/match/mistakes.csv (default: ../quran_warsh_asr/data).
 
 Run from the repo root:  python -m server.test_engine
 """
@@ -110,7 +110,7 @@ def main():
 
     # 3. Reciter mistakes tagged by reviewers: is the word flagged?
     index = {ref.split("-")[0]: i for i, ref in enumerate(Q.ref)}
-    rows = [r for r in csv.DictReader(open(DATA / "kaggle" / "match" / "mistakes.csv", encoding="utf-8"))
+    rows = [r for r in csv.DictReader(open(DATA / "asr" / "match" / "mistakes.csv", encoding="utf-8"))
             if r["words"].split("..")[0] in index]  # the matcher names basmala / isti'adha words differently
     caught = 0
     for r in rows:
