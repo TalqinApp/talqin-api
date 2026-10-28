@@ -1,7 +1,10 @@
 """The model: loads the model folder once and turns 16 kHz audio into the sounds it heard.
 
 This is the only file that knows the model. To run another model folder:  ./run.sh /path/to/model
+To run it compressed to 8 bits (less memory, a little faster on slow computers):  ./run.sh --int8
 """
+import ctypes
+import gc
 import json
 import os
 import threading
@@ -13,6 +16,7 @@ from transformers import AutoFeatureExtractor, Wav2Vec2BertForCTC
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_DIR = Path(os.environ.get("MODEL_DIR", ROOT / "models" / "talqin_model_v1_0")).resolve()
+INT8 = os.environ.get("INT8") == "1"
 SR = 16000
 
 
@@ -24,15 +28,23 @@ def quietest(wav, lo, hi, win=320):
 
 
 class Ear:
-    def __init__(self, model_dir=MODEL_DIR):
-        self.name = model_dir.name
+    def __init__(self, model_dir=MODEL_DIR, int8=INT8):
+        self.name, self.int8 = model_dir.name, int8
         self.vocab = json.load(open(model_dir / "vocab_beta.json", encoding="utf-8"))
         self.tokens = {i: t for t, i in self.vocab.items()}
         self.fe = AutoFeatureExtractor.from_pretrained(model_dir)
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = "cuda" if torch.cuda.is_available() and not int8 else "cpu"  # 8-bit models run on the CPU only
         # A GPU runs in fp16 (half the memory, about the same speed); a CPU runs in fp32.
         dtype = torch.float16 if self.device == "cuda" else torch.float32
         self.model = Wav2Vec2BertForCTC.from_pretrained(model_dir, torch_dtype=dtype).to(self.device).eval()
+        if int8:  # the encoder's layers to 8 bits (most of the work); the output layer that scores each sound stays
+            torch.ao.quantization.quantize_dynamic(self.model.wav2vec2_bert, {torch.nn.Linear}, dtype=torch.qint8,
+                                                   inplace=True)
+            gc.collect()  # the full-size layers are only freed by the garbage collector
+            try:  # give their memory back to the system (Linux keeps it otherwise)
+                ctypes.CDLL("libc.so.6").malloc_trim(0)
+            except (OSError, AttributeError):  # not Linux
+                pass
         self.lock = threading.Lock()  # one model, one job at a time
 
     def hear(self, wav):

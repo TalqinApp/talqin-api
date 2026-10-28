@@ -42,7 +42,7 @@ function Empty({ icon, text }: { icon: ReactNode; text: string }) {
 
 export default function App() {
   const [quran, setQuran] = useState<QuranData | null>(null)
-  const [info, setInfo] = useState<{ model: string; device: string } | null>(null)
+  const [info, setInfo] = useState<{ model: string; device: string; int8: boolean } | null>(null)
   const [mode, setMode] = useState<Mode>('track')
   const [sura, setSura] = useState(0) // 0: found from the recitation
   const [ayah, setAyah] = useState(1)
@@ -218,7 +218,7 @@ export default function App() {
               dir="ltr" title="يعمل النموذج على جهازك">
               <span className="h-2 w-2 rounded-full bg-emerald-500" />
               <span className="hidden sm:inline">{info.model}</span>
-              <span className="rounded-full bg-white px-1.5 py-0.5 font-bold text-emerald-700">{info.device === 'cuda' ? 'GPU' : 'CPU'}</span>
+              <span className="rounded-full bg-white px-1.5 py-0.5 font-bold text-emerald-700">{info.device === 'cuda' ? 'GPU' : info.int8 ? 'CPU · int8' : 'CPU'}</span>
             </span>
           )}
         </div>

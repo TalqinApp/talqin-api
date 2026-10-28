@@ -64,10 +64,13 @@ A local web app that uses the Talqin Warsh model, a speech recognition model for
 
 The first start takes a few minutes: it installs and builds the web page, and builds the Quran index (`data/quran_index.json`). Later starts take a few seconds.
 
-To run another model folder:
+Options:
 
 ```
-./run.sh /path/to/model
+./run.sh                          the default model
+./run.sh /path/to/model           another model folder
+./run.sh --int8                   the model compressed to 8 bits (see "Slow computers" below)
+./run.sh --int8 /path/to/model    both
 ```
 
 ## Installation on Windows (not tested)
@@ -117,10 +120,11 @@ The setup has not been tested on Windows yet. The steps below should work; if so
 
    Then open http://localhost:8000 and allow the microphone. The first start builds the Quran index, which takes a few minutes.
 
-To run another model folder:
+To run another model folder, or the model compressed to 8 bits, set these before the start command:
 
 ```
 $env:MODEL_DIR = "C:\path\to\model"
+$env:INT8 = "1"
 python -m uvicorn server.main:app --host 127.0.0.1 --port 8000
 ```
 
@@ -132,6 +136,16 @@ Tested on two machines, timing how long the model takes to hear a stretch of rec
 - AMD Ryzen 5 3600 (6 cores, CPU only): 10 seconds of audio in 2.4 s, 20 seconds in 6.8 s. It uses 2.9 GB of RAM.
 
 With the GPU, verdicts come about a second after each pause. With the CPU only, they come a few seconds after, and the live "you are here" marker moves less smoothly. Newer GPUs and CPUs are faster.
+
+### Slow computers
+
+`./run.sh --int8` compresses the model to 8 bits when it loads. It always runs on the CPU, even when there is a GPU, because 8-bit models only run on the CPU.
+
+- The app uses about 1.7 GB of RAM instead of about 3 GB. While the model loads, it briefly needs about 3.6 GB.
+- In a first test with 2 CPU threads, it was about 1.2 times faster (a 10.5 second clip in 4.0 s instead of 5.0 s).
+- Its accuracy is still being measured on the test reciters, so it may flag a few more words than the full model.
+
+The page shows "CPU · int8" next to the model name when it is on.
 
 ## How it works
 

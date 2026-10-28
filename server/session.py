@@ -36,7 +36,7 @@ class Engine:
         self.quran = Quran(self.ear.vocab)
         self.loc = Locator(self.quran)
         self.istiadha = self.quran.encode(" ".join(t for _, t in self.quran.istiadha).split())
-        log(f"model {self.ear.name} loaded on {self.ear.device}: {self.ear.memory()}")
+        log(f"model {self.ear.name} loaded on {self.ear.device}{' (int8)' if self.ear.int8 else ''}: {self.ear.memory()}")
 
     def where(self, w0, w1):
         """'البقرة 2:5–2:6' for the log."""

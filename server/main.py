@@ -26,7 +26,8 @@ state = {}
 async def lifespan(app):
     state["engine"] = engine = Engine()
     state["quran"] = json.dumps(engine.quran.display(), ensure_ascii=False).encode()
-    print(f"ready: model {engine.ear.name} on {engine.ear.device} -> http://localhost:8000", flush=True)
+    int8 = " (int8)" if engine.ear.int8 else ""
+    print(f"ready: model {engine.ear.name} on {engine.ear.device}{int8} -> http://localhost:8000", flush=True)
     yield
 
 
@@ -51,7 +52,7 @@ def quran():
 @app.get("/api/info")
 def info():
     ear = state["engine"].ear
-    return {"model": ear.name, "device": ear.device}
+    return {"model": ear.name, "device": ear.device, "int8": ear.int8}
 
 
 @app.websocket("/api/ws")
