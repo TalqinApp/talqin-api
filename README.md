@@ -157,7 +157,7 @@ The page shows "CPU · int8" next to the model name when it is on.
 6. Live results (`server/session.py`, `server/main.py`): the page sends the audio over a WebSocket and gets back the current place while you speak, and the verdicts at each pause.
 7. The page (`web/`): React, TypeScript, Vite and Tailwind CSS.
 
-To check the engine on real recitations without a browser, run `python -m server.test_engine`. It needs test recordings that are not part of this repo (see the top of `server/test_engine.py`).
+To check the engine on a recording without a browser, run `python -m server.test_engine recitation.flac`, or add `--from 2:1` to check it as recited from memory from that ayah. It prints where each piece was found and the words it flagged.
 
 ## The model
 

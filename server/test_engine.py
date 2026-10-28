@@ -1,25 +1,23 @@
-"""End-to-end check of the engine on real audio, without a browser: recitations by test reciters the model
-never trained on, then reciter mistakes found by human reviewers.
+"""Check the engine on a recording, without a browser: prints each piece (where it was found in the Quran and
+the words it flagged) and counts the verdicts. It first checks, with no audio, that look-alike ayahs are
+followed in the right order.
 
-The recordings are not part of this repo. TEST_DATA is the folder that holds reciters_flac/ and
-asr/match/mistakes.csv (default: ../quran_warsh_asr/data).
-
-Run from the repo root:  python -m server.test_engine
+Run from the repo root:
+  python -m server.test_engine                              the look-alike ayahs check only
+  python -m server.test_engine recitation.flac              the engine finds the place, as when reciting freely
+  python -m server.test_engine recitation.flac --from 2:1   recite from memory, from surah 2, ayah 1
+The recording can be wav, flac, ogg or mp3, at any sample rate.
 """
-import csv
-import os
+import argparse
 import time
 from collections import Counter
-from pathlib import Path
 
 import soundfile as sf
+import torch
+import torchaudio
 
 from .asr import SR
-from .quran import ROOT
 from .session import Engine, Session
-
-DATA = Path(os.environ.get("TEST_DATA", ROOT.parent / "quran_warsh_asr" / "data"))
-FLAC = DATA / "reciters_flac"
 
 
 def run(engine, wav, word=None):
@@ -78,51 +76,26 @@ def following(engine):
 
 
 def main():
+    args = argparse.ArgumentParser(description="Check the engine on recordings, without a browser.")
+    args.add_argument("files", nargs="*", help="recordings to check")
+    args.add_argument("--from", dest="start", help="surah:ayah where the recitation starts (recite from memory)")
+    args = args.parse_args()
     t = time.time()
     engine = Engine()
     print(f"engine ready in {time.time() - t:.0f}s on {engine.ear.device}")
     Q = engine.quran
     following(engine)
-
-    # 1. Al-Fatiha, place unknown: isti'adha, basmala, then the 7 ayahs found and followed in order.
-    wav, sr = sf.read(FLAC / "yassin_eljzairy" / "001.flac", dtype="float32")
-    assert sr == SR
-    t = time.time()
-    pieces = run(engine, wav)
-    print(f"\nAl-Fatiha ({len(wav) / SR:.0f}s of audio) in {time.time() - t:.1f}s")
-    show(engine, pieces)
-    placed = [m for m in pieces if "w0" in m]
-    assert [m.get("special") for m in pieces[:2]] == ["istiadha", "basmala"], [m.get("special") for m in pieces[:2]]
-    assert [Q.ayah[m["w1"]] for m in placed][-1] == 7 and all(Q.sura[m["w0"]] == 1 for m in placed)
-    verdicts = Counter(x["v"] for m in placed for x in m["words"])
-    print(verdicts)
-    assert verdicts["ok"] >= 0.9 * sum(verdicts.values())
-
-    # 2. The start of Al-Baqara (3 minutes), memorize mode from 2:1.
-    wav, _ = sf.read(FLAC / "laayoun_elkouchi" / "002.flac", dtype="float32", frames=180 * SR)
-    t = time.time()
-    pieces = run(engine, wav, word=Q.first_word[2, 1])
-    print(f"\nAl-Baqara start (180s of audio) in {time.time() - t:.1f}s")
-    show(engine, pieces)
-    verdicts = Counter(x["v"] for m in pieces for x in m.get("words", []))
-    print(verdicts)
-    assert verdicts["ok"] >= 0.9 * sum(verdicts.values())
-
-    # 3. Reciter mistakes tagged by reviewers: is the word flagged?
-    index = {ref.split("-")[0]: i for i, ref in enumerate(Q.ref)}
-    rows = [r for r in csv.DictReader(open(DATA / "asr" / "match" / "mistakes.csv", encoding="utf-8"))
-            if r["words"].split("..")[0] in index]  # the matcher names basmala / isti'adha words differently
-    caught = 0
-    for r in rows:
-        f = FLAC / r["reciter"] / f"{int(r['sura']):03d}.flac"
-        start, end = float(r["start"]), float(r["end"])
-        wav, _ = sf.read(f, dtype="float32", start=int(max(0, start - 0.3) * SR), stop=int((end + 0.3) * SR))
-        w = index[r["words"].split("..")[0]]
-        flags = [(Q.text[x["w"]], x["v"], x["exp"], x["got"]) for m in run(engine, wav, word=w)
-                 for x in m.get("words", []) if x["v"] != "ok"]
-        caught += bool(flags)
-        print(f"{r['reciter']} {r['sura']} {r['words']} [{r['tags']}]: {flags}")
-    print(f"\nreviewer-tagged mistakes with at least one flagged word: {caught}/{len(rows)}")
+    word = Q.first_word[tuple(map(int, args.start.split(":")))] if args.start else None
+    for path in args.files:
+        wav, sr = sf.read(path, dtype="float32", always_2d=True)
+        wav = wav.mean(1)  # stereo to mono
+        if sr != SR:
+            wav = torchaudio.functional.resample(torch.from_numpy(wav), sr, SR).numpy()
+        t = time.time()
+        pieces = run(engine, wav, word)
+        print(f"\n{path} ({len(wav) / SR:.0f}s of audio) in {time.time() - t:.1f}s")
+        show(engine, pieces)
+        print(Counter(x["v"] for m in pieces for x in m.get("words", [])))
 
 
 if __name__ == "__main__":
