@@ -57,7 +57,10 @@ export default function MistakePopup(props: { popup: Popup; clip: (t0: number, t
           </div>
         </div>
         {v?.conf != null && <p className="mt-3 text-center text-xs text-gray-500">ثقة النموذج: {v.conf}%</p>}
-        <div className="mt-5 flex flex-wrap justify-center gap-2">
+        <p className="mt-4 rounded-xl bg-amber-50 p-3 text-center text-sm text-amber-900">
+          الكشف بالذكاء الاصطناعي وقد يخطئ: استمع إلى تلاوتك، فإن كنت مصيبًا فلا تعتدّ بهذا التنبيه.
+        </p>
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
           {t1 > t0 && <PlayButtons id="popup-word" label="تلاوتك لهذه الكلمة" main clip={() => clip(t0 - 0.15, t1 + 0.1)} />}
           {v?.piece && <PlayButtons id="popup-piece" label="المقطع كاملًا" clip={() => clip(v.piece![0], v.piece![1])} />}
         </div>

@@ -272,6 +272,18 @@ export default function App() {
             <InfoIcon className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
             <span>{tab.help} <b className="text-gray-800">{tab.note}</b></span>
           </p>
+          <div className="flex gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm leading-relaxed text-amber-900 sm:p-4">
+            <InfoIcon className="mt-1 h-5 w-5 shrink-0 text-amber-600" />
+            <div className="space-y-1">
+              <p className="text-base font-bold">
+                هذا التطبيق يعمل بالذكاء الاصطناعي وما زال في إصداراته الأولى وقد يخطئ، وهو للإعانة فقط ولا يجب الاعتماد عليه 100%
+                أو تقديمه بديلاً عن معلّم متقن ومجاز.
+              </p>
+              {mode === 'memorize' && (
+                <p>اضغط على الكلمة واستمع إلى تلاوتك لتتأكّد بنفسك.</p>
+              )}
+            </div>
+          </div>
           {mode !== 'find' && (
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <label className="font-bold text-gray-700">البداية</label>
