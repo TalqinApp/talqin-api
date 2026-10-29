@@ -71,6 +71,7 @@ Options:
 ./run.sh /path/to/model           another model folder
 ./run.sh --int8                   the model compressed to 8 bits (see "Slow computers" below)
 ./run.sh --int8 /path/to/model    both
+./run.sh --network                also open to other devices, at this computer's IP (see below)
 ```
 
 ## Installation on Windows (not tested)
@@ -127,6 +128,16 @@ $env:MODEL_DIR = "C:\path\to\model"
 $env:INT8 = "1"
 python -m uvicorn server.main:app --host 127.0.0.1 --port 8000
 ```
+
+To open it to other devices (see below), start it with `--host 0.0.0.0` instead of `--host 127.0.0.1`.
+
+## Using it from another device
+
+By default only the computer that runs it can open the app. Start it with `./run.sh --network` to open it to the other devices on your network too. It prints the address to open on them, like http://192.168.1.100:8000.
+
+- The firewall must let port 8000 in. With ufw on Linux: `sudo ufw allow 8000/tcp`.
+- Browsers allow the microphone only on https, or on the computer itself (localhost). Over plain http from another device, audio files work but the microphone does not. For the microphone, put the app behind a reverse proxy that serves it over https (for example Nginx Proxy Manager or Caddy), with WebSocket support turned on.
+- There is no login: anyone who can reach this computer on port 8000 can use the app. Use it on a network you trust, or through a VPN.
 
 ## Speed
 
