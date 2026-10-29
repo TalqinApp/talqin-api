@@ -203,7 +203,7 @@ export default function App() {
     ) : (
       <button onClick={() => r.start(startWord(), mode === 'memorize')} disabled={busy} className={`btn-primary ${size}`}><MicIcon /> ابدأ التلاوة</button>
     )
-  // Shown above the controls, and again in the bar of the full-screen text (where the rest of the page is hidden).
+  // Shown in the record bar at the bottom, and again in the bar of the full-screen text (where the rest is hidden).
   const pills = (
     <>
       <span className="inline-flex items-center gap-2 rounded-full bg-gray-100 px-3 py-1.5 text-gray-700">
@@ -307,7 +307,6 @@ export default function App() {
             </div>
           )}
           <div className="flex flex-wrap items-center gap-2">
-            {startButton('px-5 py-2.5 text-base')}
             <label className={`btn-soft cursor-pointer px-5 py-2.5 text-base ${busy ? 'pointer-events-none opacity-40' : ''}`}>
               <UploadIcon /> ملف صوتي
               <input type="file" accept="audio/*" className="hidden"
@@ -316,7 +315,6 @@ export default function App() {
             {mode !== 'find' && canFullscreen && (
               <button onClick={toggleFullscreen} className="btn-soft px-5 py-2.5 text-base"><ExpandIcon className="h-4 w-4" /> ملء الشاشة</button>
             )}
-            <span className="mr-auto flex flex-wrap items-center gap-2 text-sm">{pills}</span>
           </div>
           {r.fileUrl && (
             <div className="flex flex-wrap items-center gap-2">
@@ -326,7 +324,6 @@ export default function App() {
               )}
             </div>
           )}
-          {error}
         </section>
 
         {mode === 'find' ? (
@@ -470,9 +467,19 @@ export default function App() {
         )}
       </main>
 
-      <footer className="px-4 pb-8 pt-2 text-center text-xs text-gray-400">
+      <footer className="px-4 pb-36 pt-2 text-center text-xs text-gray-400">
         يعمل كل شيء على جهازك: لا يُرسَل صوتك إلى أي خادم خارجي.
       </footer>
+
+      {/* Record / stop, always at hand at the bottom of the screen; the page ends with room for it, so it never
+          hides the last lines. In full screen the text's own top bar has them instead. */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-4 pb-4">
+        {error && <div className="pointer-events-auto mx-auto mb-2 w-fit max-w-full">{error}</div>}
+        <div className="pointer-events-auto mx-auto flex w-fit max-w-full flex-wrap items-center justify-center gap-2 rounded-2xl border border-emerald-100 bg-white/90 p-2 shadow-xl shadow-emerald-900/10 backdrop-blur">
+          {startButton('px-6 py-3 text-base')}
+          <span className="flex flex-wrap items-center justify-center gap-2 text-sm">{pills}</span>
+        </div>
+      </div>
     </div>
   )
 }
