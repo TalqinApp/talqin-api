@@ -50,7 +50,7 @@ export default function App() {
   const [mode, setMode] = useState<Mode>('memorize')
   const [sura, setSura] = useState(0) // 0: found from the recitation
   const [ayah, setAyah] = useState(1)
-  const [hideText, setHideText] = useState(true)
+  const [hideText, setHideText] = useState(false)
   const [popup, setPopup] = useState<Popup | null>(null)
   const [clock, setClock] = useState(Infinity) // file playback position: results show as the audio reaches them
   const [showAll, setShowAll] = useState(false) // file: show every result now, wherever the audio is

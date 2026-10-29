@@ -179,4 +179,5 @@ This app uses the Talqin Warsh model. How the model was built and trained, and i
 - edlib, for fast alignment: https://github.com/Martinsos/edlib
 - King Fahd Glorious Quran Printing Complex, for the Warsh Quran text and the Uthmanic Warsh font: https://qurancomplex.gov.sa
 - Almarai font from Google Fonts
+- The basmala of the loading screen: "Bismillah.svg" by Frater5, Wikimedia Commons, CC BY-SA 3.0: https://commons.wikimedia.org/wiki/File:Bismillah.svg
 - Hugging Face Transformers, PyTorch, FastAPI, React, Vite and Tailwind CSS
