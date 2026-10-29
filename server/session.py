@@ -2,8 +2,9 @@
 
 Flow: the pause detector cuts the audio -> at each pause the model hears the piece -> locate.py places it in
 the Quran -> checker.py gives every word a verdict (only when mistakes are checked: following a recitation
-or finding an ayah skips it). While the person speaks (mic only) the model re-hears the last seconds about
-every 0.8 s, to move the "you are here" marker (or, while the place is unknown, to show the likely ayahs).
+or finding an ayah skips it). While the person speaks (mic only) the model re-hears the last few seconds
+(4 s about every 0.6 s on a GPU, 8 s every 0.8 s on a CPU) to move the "you are here" marker, or, while the
+place is unknown, to show the likely ayahs.
 """
 import queue
 import time
@@ -18,8 +19,11 @@ from .locate import Locator
 from .quran import Quran
 from .vad import Pieces
 
-INTERIM_S = 0.8  # mic: how often the marker moves
-TAIL_S = 8  # mic: seconds re-heard to move it (longer costs more than it helps)
+# mic, live marker: how often it may move (each time the model is free again), and the seconds re-heard to move it
+# while following a known place. On a GPU, 4 s every 0.6 s keeps it closer than 8 s every 0.8 s and just as sure
+# (measured on the test reciters); a CPU is busy all the time either way, so there it stays at 8 s.
+LIVE = {"cuda": (0.6, 4), "cpu": (0.8, 8)}
+TAIL_S = 8  # mic: seconds re-heard while the place is unknown, or when a short tail is unsure
 SKIP_MAX = 40  # words jumped over that count as skipped; further is moving to another place
 
 
@@ -53,7 +57,8 @@ class Session:
     def start(self, msg):
         self.source = msg.get("source", "mic")
         self.checking = msg.get("check", True)  # False: follow the place only, no verdicts (faster)
-        self.pieces, self.heard_s, self.next_interim = Pieces(), 0.0, INTERIM_S
+        self.every, self.follow_s = LIVE[self.e.ear.device]
+        self.pieces, self.heard_s, self.next_interim = Pieces(), 0.0, self.every
         self.at(msg.get("word"))
 
     def at(self, w):
@@ -79,7 +84,7 @@ class Session:
             for p in self.pieces.feed(data):
                 self.final(p)
             if self.source == "mic" and self.heard_s >= self.next_interim and self.inbox.qsize() < 3:
-                self.next_interim = self.heard_s + INTERIM_S
+                self.next_interim = self.heard_s + self.every
                 self.interim()
         elif data["type"] == "start":
             self.start(data)
@@ -103,22 +108,22 @@ class Session:
         cur = self.pieces.current()
         if cur is None or len(cur[0]) < 0.6 * SR:
             return
-        tail = cur[0][-TAIL_S * SR:]
-        t = time.time()
-        heard, _, _ = self.e.ear.hear(tail)
-        took = time.time() - t
-        if len(heard) < 4:
-            return
-        Q, q = self.e.quran, self.e.quran.encode(heard)
+        Q = self.e.quran
         if self.pos is not None:
-            p = self.e.loc.follow(q, self.pos)
-            if p.score >= 0.55:  # several places fit: follow names the nearest, reading on first
+            p, tail, took = self.follow_live(cur[0])
+            if p is not None and p.score >= 0.55:  # several places fit: follow names the nearest, reading on first
                 # "said": the words just recited, shown at once in memorize mode; only when the place is sure,
                 # so a guess at the next ayah never uncovers it.
                 self.send({"type": "interim", "word": p.w1, "said": None if p.maybe else [p.w0, p.w1]})
                 log(f"live   last {len(tail) / SR:.1f} s heard in {took:.2f} s → at {self.e.where(p.w1, p.w1)} «{Q.text[p.w1]}»"
                     + (f"  (also fits: {', '.join(f'{self.e.where(w, w)} «{Q.text[w]}»' for w in p.maybe[1:])})" if p.maybe else ""))
-        elif len(q) >= 10:
+            return
+        tail = cur[0][-TAIL_S * SR:]
+        t = time.time()
+        heard, _, _ = self.e.ear.hear(tail)
+        took = time.time() - t
+        q = Q.encode(heard)
+        if len(q) >= 10:
             k = self.istiadha_end(heard)
             if k:
                 q = Q.encode(heard[k:])
@@ -136,6 +141,21 @@ class Session:
             self.send({"type": "interim", "candidates": [self.place_json(c) for c in cands]})
             log(f"live   last {len(tail) / SR:.1f} s heard in {took:.2f} s → maybe "
                 + ", ".join(f"{self.e.where(c.w0, c.w1)} ({c.score:.0%})" for c in cands[:3]))
+
+    def follow_live(self, audio):
+        """(place or None, the tail heard, seconds it took): the last seconds of the piece placed near where the
+        reciter was. When a short tail is too little to be sure (another place nearby fits as well, or it fits
+        badly), the last TAIL_S seconds instead: more sounds tell look-alike phrases apart."""
+        took = 0.0
+        for secs in (self.follow_s, TAIL_S) if self.follow_s < TAIL_S else (TAIL_S,):
+            tail = audio[-int(secs * SR):]
+            t = time.time()
+            heard, _, _ = self.e.ear.hear(tail)
+            took += time.time() - t
+            p = self.e.loc.follow(self.e.quran.encode(heard), self.pos) if len(heard) >= 4 else None
+            if (p is not None and p.score >= 0.55 and not p.maybe) or len(tail) == len(audio):
+                break  # sure, or the whole piece was heard already
+        return p, tail, took
 
     def istiadha_end(self, heard):
         """How many of the heard sounds are an isti'adha at the start of the piece (0: none)."""
