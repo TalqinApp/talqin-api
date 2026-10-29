@@ -1,4 +1,4 @@
-// Tap a coloured word: what was expected, what was heard, and your own recitation of it.
+// Tap a word: your own recitation of it, and for a mistake what was expected and what was heard.
 import { useEffect } from 'react'
 import { stop } from './audio'
 import { CloseIcon, InfoIcon } from './icons'
@@ -25,6 +25,7 @@ export default function MistakePopup(props: { popup: Popup; clip: (t0: number, t
   const t1 = v ? v.t1 : popup.kind === 'extra' ? popup.x.t1 : 0
   const exp = v?.exp || '—'
   const got = (v ? v.got : popup.kind === 'extra' ? popup.x.got : '') || '—'
+  const ok = v?.v === 'ok' // nothing to compare: only your recitation
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/40 p-4 backdrop-blur-sm" onClick={onClose}>
       <div className="relative w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl" dir="rtl" onClick={(e) => e.stopPropagation()}>
@@ -33,7 +34,7 @@ export default function MistakePopup(props: { popup: Popup; clip: (t0: number, t
         </button>
         {popup.kind === 'word' && <p className="mb-2 text-center font-quran text-5xl leading-relaxed">{popup.text}</p>}
         <p className="text-center">
-          <span className="inline-block rounded-full bg-red-50 px-4 py-1 text-lg font-bold text-red-700">{title}</span>
+          <span className={`inline-block rounded-full px-4 py-1 text-lg font-bold ${ok ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>{title}</span>
           {v?.v === 'unsure' && <span className="mr-2 text-sm text-amber-700">(النموذج غير متأكد)</span>}
         </p>
         {v?.why ? (
@@ -44,7 +45,7 @@ export default function MistakePopup(props: { popup: Popup; clip: (t0: number, t
         ) : (
           help && <p className="mt-2 text-center text-sm text-gray-600">{help}</p>
         )}
-        <div className="mt-5 grid grid-cols-2 gap-3 text-center">
+        {!ok && <div className="mt-5 grid grid-cols-2 gap-3 text-center">
           {popup.kind === 'word' && (
             <div className="rounded-2xl border border-emerald-100 bg-emerald-50 p-3">
               <p className="text-xs font-bold text-emerald-700">الصحيح</p>
@@ -55,11 +56,13 @@ export default function MistakePopup(props: { popup: Popup; clip: (t0: number, t
             <p className="text-xs font-bold text-red-700">ما سُمع منك</p>
             <p className="mt-1 text-2xl text-red-900">{got}</p>
           </div>
-        </div>
+        </div>}
         {v?.conf != null && <p className="mt-3 text-center text-xs text-gray-500">ثقة النموذج: {v.conf}%</p>}
-        <p className="mt-4 rounded-xl bg-amber-50 p-3 text-center text-sm text-amber-900">
-          الكشف بالذكاء الاصطناعي وقد يخطئ: استمع إلى تلاوتك، فإن كنت مصيبًا فلا تعتدّ بهذا التنبيه.
-        </p>
+        {!ok && (
+          <p className="mt-4 rounded-xl bg-amber-50 p-3 text-center text-sm text-amber-900">
+            الكشف بالذكاء الاصطناعي وقد يخطئ: استمع إلى تلاوتك، فإن كنت مصيبًا فلا تعتدّ بهذا التنبيه.
+          </p>
+        )}
         <div className="mt-4 flex flex-wrap justify-center gap-2">
           {t1 > t0 && <PlayButtons id="popup-word" label="تلاوتك لهذه الكلمة" main clip={() => clip(t0 - 0.15, t1 + 0.1)} />}
           {v?.piece && <PlayButtons id="popup-piece" label="المقطع كاملًا" clip={() => clip(v.piece![0], v.piece![1])} />}

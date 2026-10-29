@@ -184,7 +184,7 @@ export default function App() {
       if (!quran) return
       if (mode !== 'memorize') return seek(w) // "I am here": follow on from this word
       const v = verdictsNow.current.get(w)
-      if (v && v.v !== 'ok') setPopup({ kind: 'word', v, text: quran.words[w][0] })
+      if (v) setPopup({ kind: 'word', v, text: quran.words[w][0] }) // correct words too: to hear how you said them
     },
     [quran, mode, seek],
   )
@@ -411,7 +411,7 @@ export default function App() {
                   <span key={v} className={`rounded-full px-3 py-1 ring-1 ${cls}`}>{label} <b>{counts.get(v) ?? 0}</b></span>
                 ))}
                 <span className="rounded-full bg-orange-50 px-3 py-1 text-orange-800 ring-1 ring-orange-200">زائدة <b>{shown.extras.length}</b></span>
-                <span className="mr-auto text-xs text-gray-500">اضغط على كلمة ملوّنة لترى التفاصيل وتسمع تلاوتك</span>
+                <span className="mr-auto text-xs text-gray-500">اضغط على كلمة لتسمع تلاوتك لها، وعلى الملوّنة لترى تفاصيل الخطأ</span>
               </div>
             )}
             {page ? (

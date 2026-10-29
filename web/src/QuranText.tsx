@@ -3,7 +3,7 @@ import { memo, useEffect, type ReactNode } from 'react'
 import type { Extra, Mode, QuranData, Verdict, WordVerdict } from './types'
 
 const STYLE: Record<Verdict, string> = {
-  ok: 'text-emerald-700',
+  ok: 'text-emerald-700 cursor-pointer hover:bg-emerald-50',
   tashkeel: 'bg-red-100 text-red-700 ring-1 ring-red-300 cursor-pointer',
   letter: 'bg-red-200 text-red-900 ring-1 ring-red-400 cursor-pointer',
   missing: 'bg-gray-200 text-gray-500 line-through decoration-red-500 cursor-pointer',
