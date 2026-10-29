@@ -1,7 +1,8 @@
 """The web server: serves the page, the Quran text, and one WebSocket per recitation.
 
 Run:  ./run.sh   then open http://localhost:8000
-WebSocket /api/ws: the page sends {"type": "start", "source": "mic"|"file", "word": first word or null}, then
+WebSocket /api/ws: the page sends {"type": "start", "source": "mic"|"file", "word": first word or null,
+"check": false to follow the place only, without verdicts}, then
 16 kHz float32 audio as binary frames, then {"type": "stop"}; {"type": "seek", "word": w} moves the place.
 The server answers with "interim" (where the reciter is now) and "piece" (verdicts) messages: see session.py.
 """

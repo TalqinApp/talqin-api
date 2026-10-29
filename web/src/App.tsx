@@ -1,7 +1,7 @@
-// The page: follow a recitation, find an ayah by reciting it, or recite from memory with mistakes shown.
+// The page: recite from memory with mistakes shown, follow a recitation, or find an ayah by reciting it.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  BookIcon, CheckIcon, ExpandIcon, EyeIcon, EyeOffIcon, InfoIcon, Logo, MicIcon, NextIcon, PrevIcon,
+  BookIcon, CheckIcon, ExpandIcon, EyeOffIcon, InfoIcon, Logo, MicIcon, NextIcon, PrevIcon,
   SearchIcon, ShrinkIcon, StopIcon, UploadIcon,
 } from './icons'
 import { hideLoader } from './loader'
@@ -11,10 +11,14 @@ import QuranText from './QuranText'
 import type { Extra, Mode, QuranData, Verdict, WordVerdict } from './types'
 import { useRecitation } from './useRecitation'
 
-const TABS: { mode: Mode; label: string; short: string; help: string; Icon: (p: { className?: string }) => JSX.Element }[] = [
-  { mode: 'track', label: 'تتبّع التلاوة', short: 'تتبّع', help: 'اتلُ من أي موضع (أو ارفع ملفًا) وسيتبعك النص كلمةً كلمة.', Icon: BookIcon },
-  { mode: 'find', label: 'ابحث عن آية', short: 'ابحث', help: 'اتلُ آيةً أو بضع كلمات، ويُحدَّد موضعها من المصحف.', Icon: SearchIcon },
-  { mode: 'memorize', label: 'التسميع وكشف الأخطاء', short: 'التسميع', help: 'النص مخفي؛ تظهر كل كلمة عند تلاوتها، ملوّنةً إن كان فيها خطأ.', Icon: EyeOffIcon },
+// Only memorize checks mistakes; the other two only follow the place, which is faster.
+const TABS: { mode: Mode; label: string; short: string; help: string; note: string; Icon: (p: { className?: string }) => JSX.Element }[] = [
+  { mode: 'memorize', label: 'التسميع وكشف الأخطاء', short: 'التسميع', help: 'اتلُ من حفظك: تظهر كل كلمة عند تلاوتها، ملوّنةً إن كان فيها خطأ.',
+    note: 'يكشف الأخطاء في الحروف والتشكيل، والكلمات المتروكة والزائدة.', Icon: EyeOffIcon },
+  { mode: 'track', label: 'تتبّع التلاوة', short: 'تتبّع', help: 'اتلُ من أي موضع (أو ارفع ملفًا) وسيتبعك النص كلمةً كلمة.',
+    note: 'تتبّع فقط، دون كشف الأخطاء، لذا هو أسرع.', Icon: BookIcon },
+  { mode: 'find', label: 'ابحث عن آية', short: 'ابحث', help: 'اتلُ آيةً أو بضع كلمات، ويُحدَّد موضعها من المصحف ثم يتبعك النص منه.',
+    note: 'دون كشف الأخطاء.', Icon: SearchIcon },
 ]
 const COUNTS: [Verdict, string, string][] = [
   ['ok', 'صحيحة', 'bg-emerald-50 text-emerald-800 ring-emerald-200'],
@@ -43,10 +47,10 @@ function Empty({ icon, text }: { icon: ReactNode; text: string }) {
 export default function App() {
   const [quran, setQuran] = useState<QuranData | null>(null)
   const [info, setInfo] = useState<{ model: string; device: string; int8: boolean } | null>(null)
-  const [mode, setMode] = useState<Mode>('track')
+  const [mode, setMode] = useState<Mode>('memorize')
   const [sura, setSura] = useState(0) // 0: found from the recitation
   const [ayah, setAyah] = useState(1)
-  const [showText, setShowText] = useState(false)
+  const [hideText, setHideText] = useState(true)
   const [popup, setPopup] = useState<Popup | null>(null)
   const [clock, setClock] = useState(Infinity) // file playback position: results show as the audio reaches them
   const [showAll, setShowAll] = useState(false) // file: show every result now, wherever the audio is
@@ -197,8 +201,30 @@ export default function App() {
     r.status === 'mic' ? (
       <button onClick={r.stop} className={`btn-danger ${size}`}><StopIcon className="h-4 w-4" /> إيقاف</button>
     ) : (
-      <button onClick={() => r.start(startWord())} disabled={busy} className={`btn-primary ${size}`}><MicIcon /> ابدأ التلاوة</button>
+      <button onClick={() => r.start(startWord(), mode === 'memorize')} disabled={busy} className={`btn-primary ${size}`}><MicIcon /> ابدأ التلاوة</button>
     )
+  // Shown above the controls, and again in the bar of the full-screen text (where the rest of the page is hidden).
+  const pills = (
+    <>
+      <span className="inline-flex items-center gap-2 rounded-full bg-gray-100 px-3 py-1.5 text-gray-700">
+        <span className={`h-2 w-2 rounded-full ${statusDot}`} />
+        {statusText}
+      </span>
+      {place && (
+        <span className="rounded-full bg-emerald-50 px-3 py-1.5 font-bold text-emerald-800">
+          سورة {name(place[1])} · {place[2] ? `الآية ${place[2]}` : 'البسملة'} · صفحة {index.pageOf(at!)[0]}
+        </span>
+      )}
+    </>
+  )
+  const error = r.error && (
+    <p className="flex items-center gap-2 rounded-xl bg-red-50 p-3 text-sm text-red-700">
+      <InfoIcon className="h-4 w-4 shrink-0" />
+      {r.error}
+    </p>
+  )
+  const canFullscreen = document.fullscreenEnabled // not on iPhones
+  const toggleFullscreen = () => (fullscreen ? document.exitFullscreen() : textBox.current?.requestFullscreen())
 
   return (
     <div className="min-h-screen" dir="rtl">
@@ -227,8 +253,9 @@ export default function App() {
       <main className="mx-auto max-w-5xl space-y-4 p-4">
         <nav className="card grid grid-cols-3 gap-1 p-1.5">
           {TABS.map((t) => (
-            <button key={t.mode} onClick={() => setMode(t.mode)}
-              className={`flex items-center justify-center gap-2 rounded-xl px-2 py-2.5 text-sm font-bold transition sm:text-base ${
+            // Locked while reciting: the server was told at the start whether to check mistakes.
+            <button key={t.mode} onClick={() => setMode(t.mode)} disabled={busy && mode !== t.mode}
+              className={`flex items-center justify-center gap-2 rounded-xl px-2 py-2.5 text-sm font-bold transition disabled:cursor-not-allowed disabled:opacity-40 sm:text-base ${
                 mode === t.mode
                   ? 'bg-emerald-700 text-white shadow-[0_8px_16px_-10px_rgba(4,120,87,0.9)]'
                   : 'text-gray-600 hover:bg-emerald-50 hover:text-emerald-800'
@@ -243,7 +270,7 @@ export default function App() {
         <section className="card space-y-4 p-4 sm:p-5">
           <p className="flex items-start gap-2 text-sm text-gray-600">
             <InfoIcon className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-            {tab.help}
+            <span>{tab.help} <b className="text-gray-800">{tab.note}</b></span>
           </p>
           {mode !== 'find' && (
             <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -265,12 +292,6 @@ export default function App() {
                     className="w-20 rounded-xl border border-gray-200 px-3 py-2 focus:border-emerald-400 disabled:opacity-60" />
                 </>
               )}
-              {mode === 'memorize' && (
-                <label className="mr-auto flex cursor-pointer items-center gap-2 text-gray-700">
-                  <input type="checkbox" checked={showText} onChange={(e) => setShowText(e.target.checked)} className="h-4 w-4 accent-emerald-700" />
-                  إظهار النص
-                </label>
-              )}
             </div>
           )}
           <div className="flex flex-wrap items-center gap-2">
@@ -278,19 +299,12 @@ export default function App() {
             <label className={`btn-soft cursor-pointer px-5 py-2.5 text-base ${busy ? 'pointer-events-none opacity-40' : ''}`}>
               <UploadIcon /> ملف صوتي
               <input type="file" accept="audio/*" className="hidden"
-                onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void r.start(startWord(), f) }} />
+                onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void r.start(startWord(), mode === 'memorize', f) }} />
             </label>
-            <span className="mr-auto flex flex-wrap items-center gap-2 text-sm">
-              <span className="inline-flex items-center gap-2 rounded-full bg-gray-100 px-3 py-1.5 text-gray-700">
-                <span className={`h-2 w-2 rounded-full ${statusDot}`} />
-                {statusText}
-              </span>
-              {place && (
-                <span className="rounded-full bg-emerald-50 px-3 py-1.5 font-bold text-emerald-800">
-                  سورة {name(place[1])} · {place[2] ? `الآية ${place[2]}` : 'البسملة'} · صفحة {index.pageOf(at!)[0]}
-                </span>
-              )}
-            </span>
+            {mode !== 'find' && canFullscreen && (
+              <button onClick={toggleFullscreen} className="btn-soft px-5 py-2.5 text-base"><ExpandIcon className="h-4 w-4" /> ملء الشاشة</button>
+            )}
+            <span className="mr-auto flex flex-wrap items-center gap-2 text-sm">{pills}</span>
           </div>
           {r.fileUrl && (
             <div className="flex flex-wrap items-center gap-2">
@@ -300,12 +314,7 @@ export default function App() {
               )}
             </div>
           )}
-          {r.error && (
-            <p className="flex items-center gap-2 rounded-xl bg-red-50 p-3 text-sm text-red-700">
-              <InfoIcon className="h-4 w-4 shrink-0" />
-              {r.error}
-            </p>
-          )}
+          {error}
         </section>
 
         {mode === 'find' ? (
@@ -335,6 +344,29 @@ export default function App() {
           </section>
         ) : (
           <section ref={textBox} className={`card space-y-3 p-4 sm:p-5 ${fullscreen ? 'overflow-y-auto rounded-none' : ''}`}>
+            {/* Full screen: the bar stays at the top, over the section's padding too, while the text scrolls. */}
+            <div className={`flex flex-wrap items-center gap-2 ${fullscreen ? 'sticky -top-4 z-10 -mx-4 -mt-4 border-b border-gray-100 bg-white/95 px-4 pb-3 pt-4 backdrop-blur sm:-top-5 sm:-mx-5 sm:-mt-5 sm:px-5 sm:pt-5' : ''}`}>
+              {fullscreen && startButton('px-4 py-2')}
+              {fullscreen && <span className="flex flex-wrap items-center gap-2 text-sm">{pills}</span>}
+              {mode === 'memorize' && (
+                <label className="flex cursor-pointer select-none items-center gap-2.5 rounded-xl bg-emerald-50 px-3 py-2 text-base font-bold text-emerald-900 ring-1 ring-emerald-100">
+                  <input type="checkbox" checked={hideText} onChange={(e) => setHideText(e.target.checked)} className="peer sr-only" />
+                  <span className="relative h-6 w-11 shrink-0 rounded-full bg-gray-300 transition after:absolute after:right-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:shadow after:transition peer-checked:bg-emerald-600 peer-checked:after:-translate-x-5 peer-focus-visible:ring-2 peer-focus-visible:ring-emerald-400" />
+                  إخفاء النص
+                </label>
+              )}
+              <span className="mr-auto inline-flex items-center rounded-xl bg-gray-100 p-0.5">
+                <button onClick={() => setFontRem((f) => Math.max(1.25, f - 0.25))} title="تصغير الخط" className={TOOL}>A−</button>
+                <button onClick={() => setFontRem((f) => Math.min(4, f + 0.25))} title="تكبير الخط" className={`${TOOL} font-bold`}>A+</button>
+                {canFullscreen && (
+                  <button onClick={toggleFullscreen} title={fullscreen ? 'الخروج من ملء الشاشة' : 'ملء الشاشة'} className={TOOL}>
+                    {fullscreen ? <ShrinkIcon className="h-4 w-4" /> : <ExpandIcon className="h-4 w-4" />}
+                    <span className="hidden sm:inline">{fullscreen ? 'خروج' : 'ملء الشاشة'}</span>
+                  </button>
+                )}
+              </span>
+              {fullscreen && error && <div className="w-full">{error}</div>}
+            </div>
             {popup && <MistakePopup popup={popup} clip={r.clip} onClose={() => setPopup(null)} />}
             {r.found != null && (
               <p className="flex items-center gap-2 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">
@@ -382,23 +414,6 @@ export default function App() {
                       {' '}· الجزء {index.pageOf(index.page.get(page)![0])[1]} · سورة {name(quran.words[index.page.get(page)![0]][1])}
                     </span>
                   </span>
-                  <span className="order-last flex w-full flex-wrap items-center justify-center gap-2 sm:order-none sm:w-auto">
-                    {fullscreen && startButton('py-1.5')}
-                    {fullscreen && mode === 'memorize' && (
-                      <button onClick={() => setShowText((s) => !s)} className="btn-soft py-1.5">
-                        {showText ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
-                        {showText ? 'إخفاء النص' : 'إظهار النص'}
-                      </button>
-                    )}
-                    <span className="inline-flex items-center rounded-xl bg-gray-100 p-0.5">
-                      <button onClick={() => setFontRem((f) => Math.max(1.25, f - 0.25))} title="تصغير الخط" className={TOOL}>A−</button>
-                      <button onClick={() => setFontRem((f) => Math.min(4, f + 0.25))} title="تكبير الخط" className={`${TOOL} font-bold`}>A+</button>
-                      <button onClick={() => (fullscreen ? document.exitFullscreen() : textBox.current?.requestFullscreen())}
-                        title={fullscreen ? 'الخروج من ملء الشاشة' : 'ملء الشاشة'} className={TOOL}>
-                        {fullscreen ? <ShrinkIcon className="h-4 w-4" /> : <ExpandIcon className="h-4 w-4" />}
-                      </button>
-                    </span>
-                  </span>
                   <button onClick={() => setManualPage(Math.min(604, page + 1))} disabled={page === 604} className="btn-soft">
                     التالية <NextIcon className="h-4 w-4" />
                   </button>
@@ -409,7 +424,7 @@ export default function App() {
                   </button>
                 )}
                 <QuranText quran={quran} range={index.page.get(page)!} verdicts={shown.verdicts} extras={shown.extras}
-                  current={shown.current} said={r.said} mode={mode} hidden={mode === 'memorize' && !showText}
+                  current={shown.current} said={r.said} mode={mode} hidden={mode === 'memorize' && hideText}
                   basmalaHeard={r.pieces.some((p) => p.special === 'basmala' && (showAll || p.t0 <= clock))}
                   fontRem={fontRem} onWord={onWord} onExtra={onExtra} />
               </>

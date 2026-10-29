@@ -83,8 +83,9 @@ export function useRecitation() {
     [onMessage],
   )
 
+  /** check: judge every word (memorize); false only follows the place, which is faster. */
   const start = useCallback(
-    async (word: number | null, file?: File) => {
+    async (word: number | null, check: boolean, file?: File) => {
       setError('')
       try {
         const sock = await connect()
@@ -106,11 +107,11 @@ export function useRecitation() {
           const pcm = await decodeFile(file)
           rec.current.push(pcm)
           setFileUrl(URL.createObjectURL(file))
-          sock.send(JSON.stringify({ type: 'start', source: 'file', word }))
+          sock.send(JSON.stringify({ type: 'start', source: 'file', word, check }))
           for (let i = 0; i < pcm.length; i += SR) sock.send(pcm.subarray(i, i + SR))
           sock.send(JSON.stringify({ type: 'stop' }))
         } else {
-          sock.send(JSON.stringify({ type: 'start', source: 'mic', word }))
+          sock.send(JSON.stringify({ type: 'start', source: 'mic', word, check }))
           stopMic.current = await openMic((chunk) => {
             rec.current.push(chunk)
             if (sock.readyState === WebSocket.OPEN) sock.send(chunk)

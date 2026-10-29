@@ -1,9 +1,9 @@
 """One recitation (live mic or an audio file), run in its own thread: audio in, results out through send().
 
 Flow: the pause detector cuts the audio -> at each pause the model hears the piece -> locate.py places it in
-the Quran -> checker.py gives every word a verdict. While the person speaks (mic only) the model re-hears the
-last seconds about every 0.8 s, to move the "you are here" marker (or, while the place is unknown, to show
-the likely ayahs).
+the Quran -> checker.py gives every word a verdict (only when mistakes are checked: following a recitation
+or finding an ayah skips it). While the person speaks (mic only) the model re-hears the last seconds about
+every 0.8 s, to move the "you are here" marker (or, while the place is unknown, to show the likely ayahs).
 """
 import queue
 import time
@@ -52,6 +52,7 @@ class Session:
 
     def start(self, msg):
         self.source = msg.get("source", "mic")
+        self.checking = msg.get("check", True)  # False: follow the place only, no verdicts (faster)
         self.pieces, self.heard_s, self.next_interim = Pieces(), 0.0, INTERIM_S
         self.at(msg.get("word"))
 
@@ -82,7 +83,8 @@ class Session:
                 self.interim()
         elif data["type"] == "start":
             self.start(data)
-            log(f"── start: {self.source}, place {'unknown' if self.pos is None else self.e.where(data['word'], data['word'])}")
+            log(f"── start: {self.source}, place {'unknown' if self.pos is None else self.e.where(data['word'], data['word'])}"
+                f", {'mistakes checked' if self.checking else 'following only'}")
             self.send({"type": "started"})
         elif data["type"] == "stop":
             for p in self.pieces.flush():
@@ -207,11 +209,15 @@ class Session:
             return
         self.recent = []
         w0, w1 = place.w0, place.w1
-        if self.last_word is not None and self.last_word + 1 < w0 <= self.last_word + SKIP_MAX and not msg.get("found"):
-            msg["skipped"] = [w for w in range(self.last_word + 1, w0) if Q.ayah[w]]  # basmala is optional
-        words, extras = check(Q, heard, conf, times, w0, Q.forms(w0, w1), round(p.t1, 3))
-        stops = stops_of(words, p.silences, w0, w1)
-        if stops:
-            words, extras = check(Q, heard, conf, times, w0, Q.forms(w0, w1, stops), round(p.t1, 3))
+        if self.checking:
+            if self.last_word is not None and self.last_word + 1 < w0 <= self.last_word + SKIP_MAX and not msg.get("found"):
+                msg["skipped"] = [w for w in range(self.last_word + 1, w0) if Q.ayah[w]]  # basmala is optional
+            words, extras = check(Q, heard, conf, times, w0, Q.forms(w0, w1), round(p.t1, 3))
+            stops = stops_of(words, p.silences, w0, w1)
+            if stops:
+                words, extras = check(Q, heard, conf, times, w0, Q.forms(w0, w1, stops), round(p.t1, 3))
+        else:  # following only: when each word was said, from the index's own sounds (no phonemizer, no verdicts)
+            words, _ = check(Q, heard, conf, times, w0, [[Q.toks[w] for w in range(w0, w1 + 1)]], round(p.t1, 3))
+            words, extras = [{"w": x["w"], "v": "ok", "t0": x["t0"], "t1": x["t1"]} for x in words], []
         msg.update(w0=w0, w1=w1, score=place.score, words=words, extras=extras)
         self.pos, self.last_word = Q.word_start[w1] + len(Q.toks[w1]), w1
