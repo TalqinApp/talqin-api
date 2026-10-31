@@ -160,7 +160,7 @@ The page shows "CPU · int8" next to the model name when it is on.
 
 ## How it works
 
-1. Pause detection (`server/vad.py`): the audio is cut at the reciter's pauses, because the model works on pause-to-pause pieces. It uses Silero VAD plus a loudness check, because long madd vowels fool the voice detector.
+1. Pause detection (`server/vad.py`): the audio is cut at the reciter's pauses, because the model works on pause-to-pause pieces. It uses Silero VAD plus a loudness check, because long madd vowels and melodic voices fool the voice detector: once a stretch of voice has started, it goes on until the sound drops back to the room's silence.
 2. Hearing (`server/asr.py`): the model writes down the sounds it heard in each piece (60 sounds: letters, doubled letters, short and long vowels), each with a confidence and a time.
 3. Finding the place (`server/locate.py`): the whole Quran is kept as one long string of sounds, and what was heard is searched in it with edlib. While you recite, the search starts from where you were and prefers reading on.
 4. Checking (`server/checker.py`, only when reciting from memory): every word gets a verdict: correct, tashkeel mistake, letter mistake, missing, or unsure (a difference heard with under 80% confidence). Extra words between words are marked too.

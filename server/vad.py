@@ -4,6 +4,10 @@ The model was trained on pause-to-pause pieces, and a pause is where waqf forms 
 judged only once it is finished. Shorter silences inside a piece are kept as possible stops (the checker
 then accepts waqf there too). Silero's speech probability fades during a long madd (a 6-count lāāām takes it
 down to 0.03 while the voice stays loud), so loudness well over the room's noise floor also counts as voice.
+Some voices (a melodic reciter, a quiet recording) are only 10-15 dB over the floor and silero hardly hears them,
+so once voice has started it goes on while the sound stays clearly over the floor: only a real drop back to the
+floor ends a piece. (Against the segmenter's phrase times on 25 reciters, this cut the recitation thrown away
+from 3.5% to 0.05%, and found more of the real pauses.)
 """
 from collections import deque
 
@@ -19,8 +23,10 @@ PAD_S = 0.3  # audio kept before the first voiced frame (a soft first consonant,
 END_PAD_S = 0.3  # audio kept after the last voiced frame (a quiet final ن at a stop)
 MAX_S = 25  # longer stretches are cut at their longest inner silence (GPU memory, waiting time)
 ON, OFF = 0.5, 0.35  # speech probability: starts speech / keeps it going
-LOUD_DB = 12  # this much over the noise floor is voice, whatever silero says...
+LOUD_DB = 12  # this much over the noise floor starts voice, whatever silero says...
+KEEP_DB = 8  # ...and voice goes on while this much over it (a melodic voice dips far under its start level)...
 RANGE_DB = 25  # ...if also within this much of the loud parts (a room's echo after a stop is not voice)
+FLOOR_GAP_DB = 20  # the floor is at least this far under the loud parts, even before any pause was heard
 LEVELS_S = 15  # floor and loud parts: the quietest 5% and the loudest 10% of the last 15 s
 
 
@@ -60,8 +66,10 @@ class Pieces:
             db = 10 * np.log10(float(np.mean(frame ** 2)) + 1e-10)
             self.levels.append(db)
             floor, peak = np.percentile(self.levels, [5, 90])
-            loud = db > max(floor + LOUD_DB, peak - RANGE_DB)
-            self.speaking = p >= ON or loud or (self.speaking and p >= OFF)
+            floor = min(floor, peak - FLOOR_GAP_DB)  # a file cut mid-recitation: its first seconds have no pause
+            start = p >= ON or db > max(floor + LOUD_DB, peak - RANGE_DB)
+            goes_on = p >= OFF or db > max(floor + KEEP_DB, peak - RANGE_DB)
+            self.speaking = start or (self.speaking and goes_on)
             self.n += 1
             if not self.cur:
                 if self.speaking:

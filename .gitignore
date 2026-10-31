@@ -20,4 +20,4 @@ models/
 .vscode/
 .idea/
 *.log
-_mistakes.txt
+_mistakes/
