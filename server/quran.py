@@ -106,6 +106,7 @@ class Quran:
         self.first_word = {}  # (sura, ayah) -> first word; ayah 0 = basmala
         for w, key in enumerate(zip(self.sura, self.ayah)):
             self.first_word.setdefault(key, w)
+        self.stop_after = {w for w, t in enumerate(self.text) if "ۖ" in t}  # the Mushaf's stop sign ۖ (al-Habti)
         self.reader = Phonemizer(riwayah="warsh")
         self.options = available_variants("warsh")
         self.alt_readers = {}
@@ -191,6 +192,27 @@ class Quran:
             if seq not in unique:
                 unique.append(seq)
         return unique
+
+    @lru_cache(maxsize=4096)
+    def ways(self, w):
+        """How word w may correctly sound: {tokens: contexts}, a context being (read on from the word before, read on
+        into the word after), or "option" for another Warsh option that sounds different. Empty for basmala words."""
+        if self.ayah[w] == 0:
+            return {}
+        out = {}
+        for before in (False, True) if self._joins(w - 1, w) else (False,):
+            for after in (False, True) if self._joins(w, w + 1) else (False,):
+                toks, res = self._read(w, w, before=before, after=after)
+                out.setdefault(tuple(toks[0]), set()).add((before, after))
+        for o in res.variant_occurrences():  # of the last read: reading on at both sides where it can
+            vid = o["variant_id"]
+            if not o["active"] or vid in FOLD_SAFE or vid.startswith(FOLD_SAFE_PREFIX):
+                continue
+            for opt in self.options[vid]["options"]:
+                if opt != o["selected"]:
+                    toks = self._read(w, w, before=before, after=after, reader=self._alt(vid, opt))[0]
+                    out.setdefault(tuple(toks[0]), set()).add("option")
+        return out
 
     def display(self):
         """What the page needs to show the text: surahs, ayah markers, Mushaf page and juz of every ayah, every word."""

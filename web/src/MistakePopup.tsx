@@ -28,14 +28,15 @@ export default function MistakePopup(props: { popup: Popup; clip: (t0: number, t
   const ok = v?.v === 'ok' // nothing to compare: only your recitation
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/40 p-4 backdrop-blur-sm" onClick={onClose}>
-      <div className="relative w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl" dir="rtl" onClick={(e) => e.stopPropagation()}>
+      <div className="relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl" dir="rtl" onClick={(e) => e.stopPropagation()}>
         <button onClick={onClose} title="إغلاق" className="absolute left-4 top-4 rounded-full p-1.5 text-gray-400 transition hover:bg-gray-100 hover:text-gray-700">
           <CloseIcon className="h-5 w-5" />
         </button>
         {popup.kind === 'word' && <p className="mb-2 text-center font-quran text-5xl leading-relaxed">{popup.text}</p>}
         <p className="text-center">
-          <span className={`inline-block rounded-full px-4 py-1 text-lg font-bold ${ok ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>{title}</span>
-          {v?.v === 'unsure' && <span className="mr-2 text-sm text-amber-700">(النموذج غير متأكد)</span>}
+          <span className={`inline-block rounded-full px-4 py-1 text-lg font-bold ${
+            ok ? 'bg-emerald-50 text-emerald-700' : kind === 'unsure' ? 'bg-amber-50 text-amber-800' : 'bg-red-50 text-red-700'}`}>{title}</span>
+          {v?.v === 'unsure' && kind !== 'unsure' && <span className="mr-2 text-sm text-amber-700">(النموذج غير متأكد)</span>}
         </p>
         {v?.why ? (
           <p className="mt-3 flex gap-2 rounded-xl bg-sky-50 p-3 text-sm text-sky-900">
@@ -57,6 +58,19 @@ export default function MistakePopup(props: { popup: Popup; clip: (t0: number, t
             <p className="mt-1 text-2xl text-red-900">{got}</p>
           </div>
         </div>}
+        {v?.ways && v.ways.length > 1 && (
+          <div className="mt-4 rounded-2xl border border-emerald-100 p-3">
+            <p className="mb-2 text-sm font-bold text-emerald-800">القراءات الصحيحة لهذه الكلمة</p>
+            <ul className="space-y-1.5">
+              {v.ways.map((x) => (
+                <li key={x.got + x.when} className="flex items-baseline justify-between gap-3">
+                  <span className="shrink-0 text-xl text-emerald-900">{x.got}</span>
+                  <span className="text-xs text-gray-600">{x.when}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {v?.conf != null && <p className="mt-3 text-center text-xs text-gray-500">ثقة النموذج: {v.conf}%</p>}
         {!ok && (
           <p className="mt-4 rounded-xl bg-amber-50 p-3 text-center text-sm text-amber-900">

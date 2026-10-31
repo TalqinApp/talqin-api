@@ -14,7 +14,7 @@ from collections import Counter
 import edlib
 
 from .asr import SR, Ear
-from .checker import check, stops_of, to_arabic
+from .checker import check, to_arabic, verdicts
 from .locate import Locator
 from .quran import Quran
 from .vad import Pieces
@@ -232,10 +232,7 @@ class Session:
         if self.checking:
             if self.last_word is not None and self.last_word + 1 < w0 <= self.last_word + SKIP_MAX and not msg.get("found"):
                 msg["skipped"] = [w for w in range(self.last_word + 1, w0) if Q.ayah[w]]  # basmala is optional
-            words, extras = check(Q, heard, conf, times, w0, Q.forms(w0, w1), round(p.t1, 3))
-            stops = stops_of(words, p.silences, w0, w1)
-            if stops:
-                words, extras = check(Q, heard, conf, times, w0, Q.forms(w0, w1, stops), round(p.t1, 3))
+            words, extras = verdicts(Q, heard, conf, times, w0, w1, p.silences, round(p.t1, 3))
         else:  # following only: when each word was said, from the index's own sounds (no phonemizer, no verdicts)
             words, _ = check(Q, heard, conf, times, w0, [[Q.toks[w] for w in range(w0, w1 + 1)]], round(p.t1, 3))
             words, extras = [{"w": x["w"], "v": "ok", "t0": x["t0"], "t1": x["t1"]} for x in words], []

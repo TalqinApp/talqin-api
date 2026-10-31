@@ -12,7 +12,8 @@ export interface WordVerdict {
   exp?: string // the expected sounds, in plain Arabic letters with harakat
   got?: string // what was heard
   conf?: number // %
-  why?: string // why the correct sound differs from the spelling (a madd letter dropped when reading on)
+  why?: string // why the correct sound differs from the spelling, or why the word is only unsure (a stop not heard)
+  ways?: { got: string; when: string }[] // every correct way of saying it, with when it applies (flagged words)
   piece?: [number, number] // the stretch it was heard in
 }
 
