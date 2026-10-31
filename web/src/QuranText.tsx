@@ -10,11 +10,16 @@ const STYLE: Record<Verdict, string> = {
   unsure: 'bg-amber-100 text-amber-900 underline decoration-dotted decoration-amber-500 cursor-pointer',
 }
 
-// The marker: the word being said (follow the recitation) or the next word to say (memorize).
-const marks = (w: number, last: number | null, mode: Mode) => last != null && w === (mode === 'memorize' ? last + 1 : last)
+// The marker: the word being said (follow the recitation) or the next word to say (memorize). Following, as the voice
+// comes back after a pause, it moves at once to the word the reciter is probably at, a guess until the model hears it.
+const markerOf = (last: number | null, next: number | null, mode: Mode) =>
+  next ?? (last == null ? null : mode === 'memorize' ? last + 1 : last)
 
-function classOf(v: WordVerdict | undefined, here: boolean, mode: Mode, hidden: boolean, said: boolean) {
-  if (mode !== 'memorize') return (here ? 'bg-amber-200 text-gray-900' : v ? 'text-emerald-800 hover:bg-gray-100' : 'text-gray-900 hover:bg-gray-100') + ' cursor-pointer'
+function classOf(v: WordVerdict | undefined, here: boolean, mode: Mode, hidden: boolean, said: boolean, guess: boolean) {
+  if (mode !== 'memorize') {
+    const marker = guess ? 'bg-amber-100 text-gray-900 outline-dashed outline-1 outline-amber-400' : 'bg-amber-200 text-gray-900'
+    return (here ? marker : v ? 'text-emerald-800 hover:bg-gray-100' : 'text-gray-900 hover:bg-gray-100') + ' cursor-pointer'
+  }
   if (v) return STYLE[v.v] + (here ? ' ring-2 ring-amber-400' : '') // said again: the marker on a word already judged
   if (said) return here ? 'bg-amber-100 text-gray-900' : 'text-gray-800' // heard just now; its verdict comes at the pause
   if (hidden) return here ? 'bg-amber-200 text-transparent animate-pulse select-none' : 'bg-gray-200 text-transparent select-none'
@@ -35,6 +40,7 @@ export default function QuranText(props: {
   verdicts: Map<number, WordVerdict>
   extras: Extra[]
   current: number | null
+  next: number | null // following: the word the reciter is probably at as the voice comes back, until heard
   said: Set<number> // heard live, not judged yet (memorize: shown at once)
   mode: Mode
   hidden: boolean
@@ -43,19 +49,20 @@ export default function QuranText(props: {
   onWord: (w: number) => void
   onExtra: (x: Extra) => void
 }) {
-  const { quran, range, verdicts, extras, current, said, mode, hidden, basmalaHeard, fontRem, onWord, onExtra } = props
+  const { quran, range, verdicts, extras, current, next, said, mode, hidden, basmalaHeard, fontRem, onWord, onExtra } = props
+  const at = markerOf(current, next, mode)
   // Keep the marker in view: scroll when it leaves the middle of the screen. Also after the page turns or the
   // font size changes (both move every word), not only when the marker moves.
   useEffect(() => {
-    if (current == null) return
-    const el = document.querySelector(`[data-w="${mode === 'memorize' ? current + 1 : current}"]`) ??
-      document.querySelector(`[data-w="${current}"]`) // the next word may be on the next page
+    if (at == null) return
+    const el = document.querySelector(`[data-w="${at}"]`) ??
+      (current != null ? document.querySelector(`[data-w="${current}"]`) : null) // the next word may be on the next page
     if (!el) return
     const view = document.fullscreenElement?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight }
     const r = el.getBoundingClientRect()
     const h = view.bottom - view.top
     if (r.top < view.top + 0.2 * h || r.bottom > view.bottom - 0.3 * h) el.scrollIntoView({ block: 'center', behavior: 'smooth' })
-  }, [current, mode, fontRem, range[0]])
+  }, [at, current, fontRem, range[0]])
 
   const extrasAfter = new Map<number, Extra[]>()
   if (mode === 'memorize') for (const x of extras) extrasAfter.set(x.after, [...(extrasAfter.get(x.after) ?? []), x])
@@ -84,7 +91,7 @@ export default function QuranText(props: {
     }
     const v = verdicts.get(w) ?? (ayah === 0 && basmalaHeard ? { w, v: 'ok' as const, t0: 0, t1: 0 } : undefined)
     // The basmala is never hidden: it is not part of what is memorised.
-    line.push(<Word key={w} w={w} text={text} cls={classOf(v, marks(w, current, mode), mode, hidden && ayah !== 0, said.has(w))} onWord={onWord} />)
+    line.push(<Word key={w} w={w} text={text} cls={classOf(v, w === at, mode, hidden && ayah !== 0, said.has(w), next != null)} onWord={onWord} />)
     for (const [i, x] of (extrasAfter.get(w) ?? []).entries())
       line.push(
         <button key={`x${w}-${i}`} onClick={() => onExtra(x)} title="كلمة زائدة"

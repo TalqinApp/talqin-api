@@ -160,9 +160,10 @@ export default function App() {
   // Not placed yet and no start chosen: show the most likely place meanwhile (marked as a guess).
   const guess = shown.current == null && r.found == null && !sura ? r.candidates[0] ?? null : null
   // Where the reciter is. Before a word is heard, `current` is the word before the chosen start (on the page
-  // before it, or -1 at the first word of the Quran), so the start itself is where they are.
+  // before it, or -1 at the first word of the Quran), so the start itself is where they are. Following, as the
+  // voice comes back after a pause, the word they are probably starting (`next`) until the model hears it.
   const heard = (w: number) => shown.verdicts.has(w) || r.said.has(w)
-  const at = shown.current == null || !quran ? null
+  const at = r.next != null ? r.next : shown.current == null || !quran ? null
     : heard(shown.current) ? shown.current : Math.min(shown.current + 1, quran.words.length - 1)
   const where = at ?? r.found ?? (sura ? index.first.get(`${sura}:${ayah}`) : undefined) ?? guess?.w0
   const followPage = where != null && quran ? index.pageOf(where)[0] : null // the page turns as you recite
@@ -433,7 +434,7 @@ export default function App() {
                   </button>
                 )}
                 <QuranText quran={quran} range={index.page.get(page)!} verdicts={shown.verdicts} extras={shown.extras}
-                  current={shown.current} said={r.said} mode={mode} hidden={mode === 'memorize' && hideText}
+                  current={shown.current} next={r.next} said={r.said} mode={mode} hidden={mode === 'memorize' && hideText}
                   basmalaHeard={r.pieces.some((p) => p.special === 'basmala' && (showAll || p.t0 <= clock))}
                   fontRem={fontRem} onWord={onWord} onExtra={onExtra} />
               </>

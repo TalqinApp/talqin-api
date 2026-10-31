@@ -10,6 +10,7 @@ export function useRecitation() {
   const [verdicts, setVerdicts] = useState<Map<number, WordVerdict>>(() => new Map())
   const [extras, setExtras] = useState<Extra[]>([])
   const [current, setCurrent] = useState<number | null>(null) // last word heard
+  const [next, setNext] = useState<number | null>(null) // following: where the reciter probably is as the voice comes back
   const [said, setSaid] = useState<Set<number>>(() => new Set()) // words heard live, before their verdicts
   const [candidates, setCandidates] = useState<Candidate[]>([])
   const [pieces, setPieces] = useState<Piece[]>([])
@@ -23,6 +24,7 @@ export function useRecitation() {
   const onMessage = useCallback((e: MessageEvent) => {
     const msg = JSON.parse(e.data as string)
     if (msg.type === 'interim') {
+      setNext(msg.next ?? null) // a guess at the word being started, or what the model heard, which replaces it
       if (msg.word != null) setCurrent(msg.word)
       if (msg.found) {
         setFound(msg.said[0])
@@ -39,6 +41,7 @@ export function useRecitation() {
       if (msg.candidates) setCandidates(msg.candidates)
     } else if (msg.type === 'piece') {
       const p = msg as Piece
+      setNext(null)
       setPieces((ps) => [...ps, p])
       if (p.w0 == null || !p.words) {
         if (p.candidates?.length) setCandidates(p.candidates)
@@ -57,6 +60,7 @@ export function useRecitation() {
       setCurrent(p.w1!)
       if (p.found) setFound(p.w0!)
     } else if (msg.type === 'done') {
+      setNext(null)
       setStatus('idle')
     } else if (msg.type === 'error') {
       setError(`خطأ في الخادم: ${msg.message}`)
@@ -94,6 +98,7 @@ export function useRecitation() {
         setVerdicts(new Map())
         setExtras([])
         setCurrent(word != null ? word - 1 : null)
+        setNext(null)
         setSaid(new Set())
         setCandidates([])
         setPieces([])
@@ -139,11 +144,12 @@ export function useRecitation() {
   const seek = useCallback((w: number) => {
     ws.current?.send(JSON.stringify({ type: 'seek', word: w }))
     setCurrent(w - 1)
+    setNext(null)
     setCandidates([])
   }, [])
 
   /** Seconds t0..t1 of the recording, to play back. */
   const clip = useCallback((t0: number, t1: number) => rec.current.slice(t0, t1), [])
 
-  return { status, verdicts, extras, current, said, candidates, pieces, found, error, fileUrl, start, stop, seek, clip }
+  return { status, verdicts, extras, current, next, said, candidates, pieces, found, error, fileUrl, start, stop, seek, clip }
 }

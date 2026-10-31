@@ -17,7 +17,7 @@ from .asr import SR, Ear
 from .checker import check, to_arabic, verdicts
 from .locate import Locator
 from .quran import Quran
-from .vad import Pieces
+from .vad import PAD_S, Pieces
 
 # mic, live marker: how often it may move (each time the model is free again), and the seconds re-heard to move it
 # while following a known place. On a GPU, 4 s every 0.6 s keeps it closer than 8 s every 0.8 s and just as sure
@@ -59,6 +59,7 @@ class Session:
         self.checking = msg.get("check", True)  # False: follow the place only, no verdicts (faster)
         self.every, self.follow_s = LIVE[self.e.ear.device]
         self.pieces, self.heard_s, self.next_interim = Pieces(), 0.0, self.every
+        self.piece_t0, self.back = None, []  # following: start of the piece being heard; went back after each guess?
         self.at(msg.get("word"))
 
     def at(self, w):
@@ -66,6 +67,24 @@ class Session:
         self.pos = self.e.quran.word_start[w] if w is not None else None
         self.last_word = w - 1 if w is not None else None
         self.recent = []  # sounds of the last unplaced pieces, searched together with the next one
+        self.guessed = None  # following: the word the marker jumped to as the voice came back
+
+    def voice_back(self):
+        """Following from the mic: once the voice has been back for 0.2 s after a pause (not a click), the reciter is
+        most likely at the word after the last one said (92.5% of pauses in the training recitations), so the marker
+        goes there at once, shown as a guess until the model hears it. Not for a reciter who went back after 2 of their
+        last 4 pauses."""
+        cur = self.pieces.current()
+        if cur is None or cur[1] == self.piece_t0 or self.heard_s - cur[1] < PAD_S + 0.2:
+            return
+        self.piece_t0 = cur[1]
+        Q = self.e.quran
+        if self.checking or self.source != "mic" or self.last_word is None or self.last_word + 1 >= len(Q.text) \
+                or sum(self.back[-4:]) >= 2:
+            return
+        self.guessed = self.last_word + 1
+        self.send({"type": "interim", "next": self.guessed})
+        log(f"voice  back → probably at {self.e.where(self.guessed, self.guessed)} «{Q.text[self.guessed]}»")
 
     def run(self):
         while True:
@@ -83,6 +102,7 @@ class Session:
             self.heard_s += len(data) / SR
             for p in self.pieces.feed(data):
                 self.final(p)
+            self.voice_back()
             if self.source == "mic" and self.heard_s >= self.next_interim and self.inbox.qsize() < 3:
                 self.next_interim = self.heard_s + self.every
                 self.interim()
@@ -229,6 +249,9 @@ class Session:
             return
         self.recent = []
         w0, w1 = place.w0, place.w1
+        if self.guessed is not None:  # the marker jumped ahead as this piece started: did the reciter go back instead?
+            self.back.append(w0 < self.guessed)
+            self.guessed = None
         if self.checking:
             if self.last_word is not None and self.last_word + 1 < w0 <= self.last_word + SKIP_MAX and not msg.get("found"):
                 msg["skipped"] = [w for w in range(self.last_word + 1, w0) if Q.ayah[w]]  # basmala is optional
