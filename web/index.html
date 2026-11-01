@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>تلقين · مختبر التلاوة</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- Asked for at once, next to the scripts (not after them): the Quran text (src/App.tsx) and its fonts. -->
+    <link rel="preload" href="/api/quran" as="fetch" crossorigin />
+    <link rel="preload" href="/uthmanic_warsh.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/Almarai-Regular.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/Almarai-Bold.ttf" as="font" type="font/ttf" crossorigin />
     <meta name="theme-color" content="#047857" />
     <style>
       @font-face { font-family: 'Almarai'; src: url('/Almarai-Regular.ttf') format('truetype'); font-weight: 400; font-display: swap; }

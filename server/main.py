@@ -7,12 +7,14 @@ WebSocket /api/ws: the page sends {"type": "start", "source": "mic"|"file", "wor
 The server answers with "interim" (where the reciter is now) and "piece" (verdicts) messages: see session.py.
 """
 import asyncio
+import gzip
+import hashlib
 import json
 import threading
 from contextlib import asynccontextmanager
 
 import numpy as np
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, Request, WebSocket
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
@@ -26,7 +28,10 @@ state = {}
 @asynccontextmanager
 async def lifespan(app):
     state["engine"] = engine = Engine()
-    state["quran"] = json.dumps(engine.quran.display(), ensure_ascii=False).encode()
+    # The same 2.6 MB every time: compressed once here (compressing it took 0.4 s on every page load), with a tag
+    # so that a browser which has it already gets "not modified" instead of the 0.5 MB again.
+    body = json.dumps(engine.quran.display(), ensure_ascii=False).encode()
+    state["quran"] = body, gzip.compress(body, 9), f'"{hashlib.sha1(body).hexdigest()[:16]}"'
     int8 = " (int8)" if engine.ear.int8 else ""
     print(f"ready: model {engine.ear.name} on {engine.ear.device}{int8} -> http://localhost:8000", flush=True)
     yield
@@ -38,16 +43,25 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 @app.middleware("http")
 async def fresh_page(request, call_next):
-    """Browsers re-check the page on every visit, so a rebuilt page shows at once (its scripts get new names)."""
+    """Browsers re-check the page on every visit, so a rebuilt page shows at once; its scripts and styles get new
+    names when they change (web/dist/assets), so those are kept as they are."""
     response = await call_next(request)
-    if not request.url.path.startswith("/assets/"):
+    if request.url.path.startswith("/assets/"):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    else:
         response.headers["Cache-Control"] = "no-cache"
     return response
 
 
 @app.get("/api/quran")
-def quran():
-    return Response(state["quran"], media_type="application/json")
+def quran(request: Request):
+    body, packed, tag = state["quran"]
+    headers = {"ETag": tag, "Vary": "Accept-Encoding"}
+    if tag in request.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=headers)
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        return Response(packed, media_type="application/json", headers={**headers, "Content-Encoding": "gzip"})
+    return Response(body, media_type="application/json", headers=headers)
 
 
 @app.get("/api/info")

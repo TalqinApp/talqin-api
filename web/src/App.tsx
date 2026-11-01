@@ -1,5 +1,5 @@
 // The page: recite from memory with mistakes shown, follow a recitation, or find an ayah by reciting it.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   BookIcon, CheckIcon, ExpandIcon, EyeOffIcon, InfoIcon, Logo, MicIcon, NextIcon, PrevIcon,
   SearchIcon, ShrinkIcon, StopIcon, UploadIcon,
@@ -8,7 +8,7 @@ import { hideLoader } from './loader'
 import MistakePopup, { type Popup } from './MistakePopup'
 import PlayButtons from './PlayButtons'
 import QuranText from './QuranText'
-import type { Extra, Mode, QuranData, Verdict, WordVerdict } from './types'
+import type { Extra, Mode, Piece, QuranData, Verdict, WordVerdict } from './types'
 import { useRecitation } from './useRecitation'
 
 // Only memorize checks mistakes; the other two only follow the place, which is faster.
@@ -43,6 +43,34 @@ function Empty({ icon, text }: { icon: ReactNode; text: string }) {
     </div>
   )
 }
+
+// What the model heard in each piece. Drawn again only when a piece comes in, not on every update of the page
+// (a long recitation has hundreds of pieces, and the page updates ten times a second while a file plays).
+const PieceList = memo(function PieceList(props: { pieces: Piece[]; quran: QuranData; clip: (t0: number, t1: number) => Float32Array }) {
+  const { pieces, quran, clip } = props
+  const name = (s: number) => quran.surahs[s - 1][1]
+  return (
+    <details className="card group p-4 text-sm sm:p-5">
+      <summary className="flex cursor-pointer list-none items-center justify-between font-bold text-gray-700">
+        <span>ما سمعه النموذج في كل مقطع <span className="font-normal text-gray-400">({pieces.length})</span></span>
+        <NextIcon className="h-4 w-4 text-gray-400 transition group-open:-rotate-90" />
+      </summary>
+      <ul className="mt-3 divide-y divide-gray-100">
+        {pieces.map((p, i) => (
+          <li key={i} className="flex items-center gap-3 py-2">
+            <span className="w-14 shrink-0"><PlayButtons id={`piece-${i}`} clip={() => clip(p.t0, p.t1)} /></span>
+            <span className="w-24 shrink-0 text-gray-400" dir="ltr">{p.t0.toFixed(1)}–{p.t1.toFixed(1)}s</span>
+            <span className="w-40 shrink-0 text-gray-600">
+              {p.special === 'istiadha' ? 'استعاذة' : p.special === 'basmala' ? 'بسملة' : ''}
+              {p.w0 != null ? ` ${name(quran.words[p.w0][1])} ${quran.words[p.w0][2]}–${quran.words[p.w1!][2]}` : p.special ? '' : ' ؟'}
+            </span>
+            <span className="text-gray-800">{p.heard}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  )
+})
 
 export default function App() {
   const [quran, setQuran] = useState<QuranData | null>(null)
@@ -445,27 +473,7 @@ export default function App() {
           </section>
         )}
 
-        {r.pieces.length > 0 && (
-          <details className="card group p-4 text-sm sm:p-5">
-            <summary className="flex cursor-pointer list-none items-center justify-between font-bold text-gray-700">
-              <span>ما سمعه النموذج في كل مقطع <span className="font-normal text-gray-400">({r.pieces.length})</span></span>
-              <NextIcon className="h-4 w-4 text-gray-400 transition group-open:-rotate-90" />
-            </summary>
-            <ul className="mt-3 divide-y divide-gray-100">
-              {r.pieces.map((p, i) => (
-                <li key={i} className="flex items-center gap-3 py-2">
-                  <span className="w-14 shrink-0"><PlayButtons id={`piece-${i}`} clip={() => r.clip(p.t0, p.t1)} /></span>
-                  <span className="w-24 shrink-0 text-gray-400" dir="ltr">{p.t0.toFixed(1)}–{p.t1.toFixed(1)}s</span>
-                  <span className="w-40 shrink-0 text-gray-600">
-                    {p.special === 'istiadha' ? 'استعاذة' : p.special === 'basmala' ? 'بسملة' : ''}
-                    {p.w0 != null ? ` ${name(quran.words[p.w0][1])} ${quran.words[p.w0][2]}–${quran.words[p.w1!][2]}` : p.special ? '' : ' ؟'}
-                  </span>
-                  <span className="text-gray-800">{p.heard}</span>
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
+        {r.pieces.length > 0 && <PieceList pieces={r.pieces} quran={quran} clip={r.clip} />}
       </main>
 
       <footer className="px-4 pb-36 pt-2 text-center text-xs text-gray-400">

@@ -52,13 +52,15 @@ class Session:
     def __init__(self, engine, send):
         self.e, self.send = engine, send
         self.inbox = queue.Queue()  # ("audio", float32 array) / ("control", dict) / ("close", None)
+        self.pieces = None
         self.start({})
 
     def start(self, msg):
         self.source = msg.get("source", "mic")
         self.checking = msg.get("check", True)  # False: follow the place only, no verdicts (faster)
         self.every, self.follow_s = LIVE[self.e.ear.device]
-        self.pieces, self.heard_s, self.next_interim = Pieces(), 0.0, self.every
+        self.pieces = Pieces(self.pieces.vad if self.pieces else None)  # the same voice detector, from a fresh start
+        self.heard_s, self.next_interim = 0.0, self.every
         self.piece_t0, self.back = None, []  # following: start of the piece being heard; went back after each guess?
         self.at(msg.get("word"))
 

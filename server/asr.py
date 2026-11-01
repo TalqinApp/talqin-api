@@ -6,8 +6,10 @@ To run it compressed to 8 bits (less memory, a little faster on slow computers):
 import ctypes
 import gc
 import json
+import math
 import os
 import threading
+import types
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +27,81 @@ def quietest(wav, lo, hi, win=320):
     seg = wav[lo:hi]
     energy = np.convolve(seg ** 2, np.ones(win), "valid")
     return lo + int(energy.argmin()) + win // 2
+
+
+def fbank(fe, waveform):
+    """SeamlessM4TFeatureExtractor._extract_fbank_features with its Python loop over the 10 ms frames done by numpy
+    for all frames at once: the same numbers bit for bit, about 3 times faster (8 s of audio: 30 ms -> 10 ms)."""
+    if len(waveform.shape) == 2:
+        waveform = waveform[0]
+    w = (np.squeeze(waveform) * (2**15)).astype(np.float64)  # Kaldi compliance: 16-bit integer scale
+    n = int(1 + np.floor((w.size - 400) / 160))
+    if n < 1:  # shorter than one frame
+        return type(fe)._extract_fbank_features(fe, waveform)
+    frames = np.lib.stride_tricks.sliding_window_view(w, 400)[::160][:n]
+    frames = frames - frames.mean(axis=1, keepdims=True)  # remove_dc_offset
+    frames[:, 1:] -= 0.97 * frames[:, :-1]  # preemphasis
+    frames[:, 0] *= 1 - 0.97
+    frames *= fe.window.astype(np.float64)
+    spec = np.fft.rfft(frames, n=512, axis=1).astype(np.complex64)
+    spec = np.abs(spec, dtype=np.float64) ** 2.0
+    spec = np.maximum(1.192092955078125e-07, np.dot(fe.mel_filters.T, spec.T))
+    return np.asarray(np.log(spec), np.float32).T
+
+
+def relative_key_attention(self, hidden_states, attention_mask=None, relative_position_embeddings=None,
+                           output_attentions=False):
+    """transformers' Wav2Vec2BertSelfAttention.forward for "relative_key" positions, the same math with less work.
+    transformers looks up a position vector (64 numbers) for every pair of frames, a time x time x 64 table in each
+    of the 24 layers, and scores each query against it. There are only 73 different vectors (a key 64 frames
+    before the query to 8 after; farther keys share the end ones), so this scores each query against the 73 once,
+    then picks each pair's score. On a GTX 1050 Ti: 1.2 times faster for 8 s of audio, 1.4 for 16-25 s, and less
+    GPU memory. Tested on 66 clips: the same sounds; a confidence may differ by 1% (rounding)."""
+    b, n, _ = hidden_states.size()
+    h, d = self.num_heads, self.head_size
+    query = self.linear_q(hidden_states).view(b, -1, h, d).transpose(1, 2)
+    key = self.linear_k(hidden_states).view(b, -1, h, d).transpose(1, 2)
+    value = self.linear_v(hidden_states).view(b, -1, h, d).transpose(1, 2)
+    scores = torch.matmul(query, key.transpose(-2, -1)) / math.sqrt(d)
+    left, right = self.left_max_position_embeddings, self.right_max_position_embeddings
+    pos = torch.arange(n, device=hidden_states.device)
+    dist = (pos.view(1, -1) - pos.view(-1, 1)).clamp(-left, right) + left  # which of the 73 vectors, per pair
+    rel = torch.matmul(query, self.distance_embedding.weight.to(query.dtype).t()) / math.sqrt(d)
+    scores = scores + rel.gather(-1, dist.expand(b, h, n, n))
+    if attention_mask is not None:
+        scores = scores + attention_mask
+    probs = self.dropout(torch.softmax(scores, dim=-1))
+    out = torch.matmul(probs, value).transpose(1, 2).reshape(b, -1, h * d)
+    return self.linear_out(out), probs
+
+
+def faster_features(fe):
+    """Use fbank() in the feature extractor, if it gives exactly its numbers (a newer transformers could differ)."""
+    if type(fe).__name__ != "SeamlessM4TFeatureExtractor":
+        return False
+    test = np.random.default_rng(0).normal(0, 0.1, SR).astype(np.float32)
+    if not np.array_equal(fe._extract_fbank_features(test), fbank(fe, test)):
+        return False
+    fe._extract_fbank_features = types.MethodType(fbank, fe)
+    return True
+
+
+def faster_attention(model):
+    """Use relative_key_attention in every relative_key attention layer, if it gives what transformers' own code
+    gives on random input (a newer transformers could differ)."""
+    layers = [m for m in model.modules() if type(m).__name__ == "Wav2Vec2BertSelfAttention"
+              and getattr(m, "position_embeddings_type", None) == "relative_key"]
+    if not layers:
+        return False
+    m, w = layers[0], layers[0].distance_embedding.weight
+    x = torch.randn(1, 50, m.num_heads * m.head_size, generator=torch.Generator().manual_seed(0)).to(w.device, w.dtype)
+    with torch.inference_mode(), torch.autocast(w.device.type, dtype=torch.float16, enabled=w.device.type == "cuda"):
+        want, got = m(x)[0].float(), relative_key_attention(m, x)[0].float()
+    if not torch.allclose(got, want, rtol=0.01, atol=0.01 * want.abs().max().item()):
+        return False
+    for m in layers:
+        m.forward = types.MethodType(relative_key_attention, m)
+    return True
 
 
 class Ear:
@@ -45,7 +122,12 @@ class Ear:
                 ctypes.CDLL("libc.so.6").malloc_trim(0)
             except (OSError, AttributeError):  # not Linux
                 pass
+        for name, ok in (("features", faster_features(self.fe)), ("attention", faster_attention(self.model))):
+            if not ok:
+                print(f"note: the faster {name} code does not fit this model or transformers version; using the original")
         self.lock = threading.Lock()  # one model, one job at a time
+        # The first run is slower (CUDA sets itself up, ~0.2 s on a GPU): done now, not on the first recitation.
+        self.hear(np.random.default_rng(0).normal(0, 1e-3, 2 * SR).astype(np.float32))
 
     def hear(self, wav):
         """(tokens, confidence % of each, time in s of each from the start of wav) for 16 kHz float audio."""

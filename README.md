@@ -143,8 +143,8 @@ By default only the computer that runs it can open the app. Start it with `./run
 
 Tested on two machines, timing how long the model takes to hear a stretch of recitation:
 
-- NVIDIA GTX 1050 Ti (4 GB): 10 seconds of audio in 0.8 s, 20 seconds in 2.2 s. It uses 1.6 GB of GPU memory and 1.1 GB of RAM.
-- AMD Ryzen 5 3600 (6 cores, CPU only): 10 seconds of audio in 2.4 s, 20 seconds in 6.8 s. It uses 2.9 GB of RAM.
+- NVIDIA GTX 1050 Ti (4 GB): 10 seconds of audio in 0.66 s, 20 seconds in 1.5 s. It uses 1.6 GB of GPU memory and 1.1 GB of RAM.
+- AMD Ryzen 5 3600 (6 cores, CPU only): 10 seconds of audio in 2.0 s, 20 seconds in 4.4 s. It uses 2.9 GB of RAM.
 
 With the GPU, verdicts come about a second after each pause. With the CPU only, they come a few seconds after, and the live "you are here" marker moves less smoothly. Newer GPUs and CPUs are faster.
 

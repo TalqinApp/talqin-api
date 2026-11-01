@@ -94,7 +94,10 @@ class Quran:
         self.surahs, self.markers, self.istiadha = d["surahs"], d["markers"], d["istiadha"]
         self.text, self.sura, self.ayah, self.ref, toks = (list(x) for x in zip(*d["words"]))
         self.toks = [t.split() for t in toks]
-        self.char = {t: chr(0x100 + i) for t, i in vocab.items()}  # one character per sound, for edlib
+        # One character per sound, for edlib: plain ASCII (from the space on), which edlib reads as it is; any other
+        # character it first maps one by one in Python, which made the whole-Quran search 14 times slower.
+        base = 0x20 if max(vocab.values()) < 0x60 else 0x100
+        self.char = {t: chr(base + i) for t, i in vocab.items()}
         unknown = {t for ts in self.toks for t in ts} - set(self.char)
         assert not unknown, f"sounds the model does not know: {unknown}"
         chars, self.tok_word, self.word_start = [], [], []
@@ -126,16 +129,28 @@ class Quran:
     def _joins(self, w, v):
         return 0 <= w and v < len(self.ref) and self.ayah[w] and self.ayah[v] and self.sura[w] == self.sura[v]
 
-    def _read(self, a, b, before=False, after=False, stops=(), reader=None):
+    def _read(self, a, b, before=False, after=False, stops=(), variant=None):
         """Per-word sounds of ayah words a..b read as one stretch; before/after: read on from the word before a /
-        into the word after b (wasl at that edge instead of ibtidaa / waqf). Also returns the phonemizer result."""
+        into the word after b (wasl at that edge instead of ibtidaa / waqf); variant: (id, option) of a Warsh
+        khilaf option to read instead of the default one. Also returns the Warsh options that apply in the
+        stretch: (variant id, active, the option read)."""
         lo = a - 1 if before and self._joins(a - 1, a) else a
         hi = b + 1 if after and self._joins(b, b + 1) else b
-        stop_refs = [self.ref[w].split("-")[-1] for w in stops if a <= w < b]
-        res = (reader or self.reader).analyse(piece_ref(self.ref[lo], self.ref[hi]), stop_refs=stop_refs)
+        stop_refs = tuple(self.ref[w].split("-")[-1] for w in stops if a <= w < b)
+        words, options = self._phonemize(lo, hi, stop_refs, variant)
+        return [list(t) for t in words[a - lo:b - lo + 1]], options
+
+    @lru_cache(maxsize=8192)
+    def _phonemize(self, lo, hi, stop_refs, variant):
+        """The phonemizer's reading of words lo..hi, kept: forms() needs the same reading several times (the plain
+        one for each way of joining the edges, again once the reciter's stops are known), at ~12 ms each. Only the
+        sounds and the options are kept, as a whole result takes about 1 MB."""
+        reader = self.reader if variant is None else self._alt(*variant)
+        res = reader.analyse(piece_ref(self.ref[lo], self.ref[hi]), stop_refs=list(stop_refs))
         got = word_tokens(res)
         assert [r for r, _, _ in got] == self.ref[lo:hi + 1], (self.ref[lo], self.ref[hi])
-        return [t for _, _, t in got][a - lo:b - lo + 1], res
+        options = tuple((o["variant_id"], o["active"], o["selected"]) for o in res.variant_occurrences())
+        return tuple(tuple(t) for _, _, t in got), options
 
     def _alt(self, vid, opt):
         if (vid, opt) not in self.alt_readers:
@@ -176,14 +191,12 @@ class Quran:
         for a, b in runs:
             if self.ayah[a] == 0:
                 continue
-            _, res = self._read(a, b)
-            for o in res.variant_occurrences():
-                vid = o["variant_id"]
-                if not o["active"] or vid in FOLD_SAFE or vid.startswith(FOLD_SAFE_PREFIX):
+            for vid, active, selected in self._read(a, b)[1]:
+                if not active or vid in FOLD_SAFE or vid.startswith(FOLD_SAFE_PREFIX):
                     continue
                 for opt in self.options[vid]["options"]:
-                    if opt != o["selected"]:
-                        alt = self._read(a, b, reader=self._alt(vid, opt))[0]
+                    if opt != selected:
+                        alt = self._read(a, b, variant=(vid, opt))[0]
                         seq = list(out[0])
                         seq[a - w0:b - w0 + 1] = alt
                         out.append(seq)
@@ -202,15 +215,14 @@ class Quran:
         out = {}
         for before in (False, True) if self._joins(w - 1, w) else (False,):
             for after in (False, True) if self._joins(w, w + 1) else (False,):
-                toks, res = self._read(w, w, before=before, after=after)
+                toks, options = self._read(w, w, before=before, after=after)
                 out.setdefault(tuple(toks[0]), set()).add((before, after))
-        for o in res.variant_occurrences():  # of the last read: reading on at both sides where it can
-            vid = o["variant_id"]
-            if not o["active"] or vid in FOLD_SAFE or vid.startswith(FOLD_SAFE_PREFIX):
+        for vid, active, selected in options:  # of the last read: reading on at both sides where it can
+            if not active or vid in FOLD_SAFE or vid.startswith(FOLD_SAFE_PREFIX):
                 continue
             for opt in self.options[vid]["options"]:
-                if opt != o["selected"]:
-                    toks = self._read(w, w, before=before, after=after, reader=self._alt(vid, opt))[0]
+                if opt != selected:
+                    toks = self._read(w, w, before=before, after=after, variant=(vid, opt))[0]
                     out.setdefault(tuple(toks[0]), set()).add("option")
         return out
 

@@ -44,8 +44,11 @@ class Piece:
 class Pieces:
     """Feed float32 16 kHz audio of any length; finished pieces come back as they complete."""
 
-    def __init__(self):
-        self.vad = load_silero_vad()  # one per stream: it keeps state from frame to frame
+    def __init__(self, vad=None):
+        # silero keeps state from frame to frame, so one per stream; a session passes its own again for each new
+        # recitation, reset to a fresh start (loading one takes ~50 ms)
+        self.vad = vad if vad is not None else load_silero_vad()
+        self.vad.reset_states()
         self.rest = np.zeros(0, np.float32)  # audio shorter than one frame, waiting for more
         self.n = 0  # frames seen
         self.pre = deque(maxlen=frames(PAD_S))  # silence just before speech (the piece's leading pad)
