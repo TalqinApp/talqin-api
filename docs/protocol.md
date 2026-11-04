@@ -1,0 +1,68 @@
+# The Talqin API
+
+What a client (talqin-web, talqin-mobile) sends and receives. FastAPI also shows the plain addresses at `/docs`. The
+TypeScript types of all of it are in `packages/tracker/src/protocol.ts` (`@talqin/tracker`).
+
+A riwayah is named by its id: `warsh` for now (see `talqin/riwayat/`).
+
+## Addresses
+
+| Address | Answer |
+|---|---|
+| `GET /v1/riwayat` | The riwayat this server has: a list of `RiwayahInfo` (below), the default one first |
+| `GET /v1/riwayat/{id}` | One `RiwayahInfo` |
+| `GET /v1/riwayat/{id}/quran` | The text to show (`QuranData`): surahs, ayah markers, Mushaf page and juz of every ayah, every word |
+| `GET /v1/riwayat/{id}/sounds` | The Quran as sounds, for following on the device (404 when the riwayah has no streaming model) |
+| `GET /v1/files/stream/{version}/{name}` | The streaming model's files (`model.int8.onnx`, `tokens.txt`); a version never changes, so cache them for good |
+| `WS /v1/riwayat/{id}/recite` | One recitation (below) |
+
+- `quran` and `sounds` are sent gzipped with an ETag: a client that has them already gets "304 not modified".
+- `RiwayahInfo`: `{id, name, short, model: {name, device, int8}, stream}`. `stream` is null without a streaming model,
+  else `{name, version, size, model, tokens}`, `model` and `tokens` being the paths of its two files on this server.
+- Web pages at other addresses may call the API when they are listed in `TALQIN_ORIGINS` (CORS, and the same check for
+  the WebSocket). A page at the API's own address (behind the same proxy) is always allowed, and so is an app (it
+  sends no `Origin`).
+- The addresses from before `/v1` (`/api/quran`, `/api/info`, `/api/sounds`, `/api/stream/...`, `/api/ws`) still
+  answer for the default riwayah, for pages built before. They will go.
+
+## A recitation: `WS /v1/riwayat/{id}/recite`
+
+The client opens the WebSocket, sends `start`, then the audio as binary frames (16 kHz, mono, float32, any length;
+the page sends 0.1 s at a time from the microphone, 1 s at a time from a file), then `stop`. The server answers as it
+hears.
+
+### Client to server
+
+| Message | Meaning |
+|---|---|
+| `{"type": "start", "source": "mic" \| "file", "word": w \| null, "check": true \| false, "tracker": "device"}` | A new recitation. `word`: the first word (index in the whole Quran, a basmala word too), or null to find the place. `check`: judge every word (reciting from memory); false only follows the place. `tracker`: the device follows the reciter itself (mic only, below). |
+| binary frame | Audio |
+| `{"type": "stop"}` | The end: the last phrase is judged, then `done` |
+| `{"type": "seek", "word": w}` | The reciter is about to say word `w` (picked from the candidates, or tapped) |
+| `{"type": "place", "t": s, "w0": w, "w1": w, "found": true}` | With `tracker: device`: where the device heard the reciter (words `w0`..`w1`, at second `s` of the audio); `found` when it just found the place |
+| `{"type": "tracker", "device": false}` | With `tracker: device`: the device fell behind; the server follows from now on |
+
+### Server to client
+
+| Message | Meaning |
+|---|---|
+| `{"type": "started"}` | `start` was received |
+| `{"type": "interim", ...}` | While the reciter speaks (mic only, and not with `tracker: device`): `word` the last word heard (the marker), `said` [w0, w1] the words just recited (only when the place is sure), `found` true when the place was found just now, `candidates` the likely places while it is unknown, `next` (following) the word the reciter is probably starting as the voice comes back after a pause |
+| `{"type": "piece", ...}` | At each pause, the phrase: `t0`, `t1` (seconds), `heard` (in Arabic letters), and when it was placed `w0`, `w1`, `score`, `words` (a verdict per word: `w`, `v` = ok \| tashkeel \| letter \| missing \| unsure, `t0`, `t1`, and for a flagged word `exp`, `got`, `conf`, `why`, `ways`), `extras` (extra words), `skipped` (words left out); else `candidates`. `special`: `istiadha` or `basmala`. `found`: placed by searching the whole Quran |
+| `{"type": "done"}` | After `stop`, once the last phrase is out |
+| `{"type": "error", "message": "..."}` | Something went wrong in the server; the recitation goes on |
+
+Following only (`check: false`), the words of a piece all have `v: ok`.
+
+## Following on the device
+
+When `GET /v1/riwayat/{id}` has a `stream`, a client that can run it (sherpa-onnx, WebAssembly in a browser or native
+in an app) follows the reciter itself with `@talqin/tracker`:
+
+1. Download the model files (`stream.model`, `stream.tokens`) and `GET /v1/riwayat/{id}/sounds`, once.
+2. Feed the microphone's 16 kHz audio to the model, and its sounds to `Tracker` (the same search and rules as the
+   server, checked to give the same answers): it gives the same `interim` messages (and `piece` when following).
+3. Following and finding need no server at all. Reciting from memory: open the WebSocket with `check: true, tracker:
+   "device"`, send the audio, and forward the device's `place` messages: the server only judges the phrases.
+4. If the device falls behind, send `{"type": "tracker", "device": false}` (or start a server recitation): the
+   server follows the reciter as without the device.

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "talqin-api"
+version = "1.0.0"
+description = "Quran recitation recognition: follow a recitation, find the ayah, check every word (the Talqin engine and API)"
+readme = "README.md"
+requires-python = ">=3.11"
+# PyTorch is installed first, the CPU or the GPU build (see README.md); torchaudio for python -m talqin.check.
+dependencies = [
+    "transformers==4.55.4",
+    "fastapi",
+    "uvicorn[standard]",
+    "soundfile",
+    "numpy",
+    "edlib",
+    "quranic-phonemizer==3.0.1",
+    "silero-vad",
+]
+
+[tool.setuptools.packages.find]
+include = ["talqin*"]

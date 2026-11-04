@@ -4,14 +4,12 @@ __pycache__/
 .venv/
 venv/
 
-# Web build
-web/node_modules/
-web/dist/
-web/*.tsbuildinfo
-web/test/.out/
+# The on-device tracker package (packages/tracker)
+node_modules/
+packages/tracker/test/.out/
 
-# Generated at first run (the Quran index)
-data/quran_index.json
+# Built at the first start (each riwayah's Quran index)
+data/*/index.json
 
 # Model weights (downloaded from Hugging Face, never committed)
 models/

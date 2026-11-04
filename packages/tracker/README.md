@@ -1,0 +1,43 @@
+# @talqin/tracker
+
+Follows a Quran recitation on the device (a browser, a phone app): the streaming model's sounds are placed in the
+Quran by the same search as the Talqin API's server (`talqin/locate.py`), so the marker moves, the ayah is found and
+the phrases are placed without the server. Used by talqin-web, and by talqin-mobile.
+
+- `edlib.ts`: the two edlib alignments the search uses, giving exactly edlib's answers.
+- `locate.ts`: `talqin/locate.py`, line for line (follow, candidates, clear).
+- `sounds.ts`: the Quran as sounds, as the server sends it (`GET /v1/riwayat/{id}/sounds`).
+- `hearing.ts`: the streaming model through sherpa-onnx's recognizer API: audio in, sounds with their times out.
+- `tracker.ts`: the server's live rules (`talqin/session.py`): the marker, the words just said, finding the ayah, the
+  jump to the next word after a pause, phrases cut at pauses.
+- `protocol.ts`: the API's messages and answers (`docs/protocol.md`).
+
+It is TypeScript source, no build step: Vite (web) and Metro (React Native) compile it.
+
+## Use
+
+```ts
+import { Hearing, Locator, recognizer, Sounds, Tracker } from '@talqin/tracker'
+
+const sounds = new Sounds(await (await fetch(`${api}/v1/riwayat/warsh/sounds`)).json())
+const tracker = new Tracker(sounds, new Locator(sounds), sura, ayah) // sura/ayah of every word, from .../quran
+const hearing = new Hearing(recognizer(runtime, '/model.onnx', '/tokens.txt'), sounds)
+hearing.begin()
+tracker.start(null, { find: true, jumps: true, pieces: true, places: false })
+// for every 0.1 s of 16 kHz audio:
+for (const msg of tracker.update(pcm, hearing.feed(pcm), hearing.fedS)) show(msg) // interim / piece messages
+```
+
+talqin-web runs it in a Web Worker (`src/device/worker.ts` there), with sherpa-onnx's WebAssembly runtime.
+
+## Tests
+
+From this folder, after `npm install --no-bin-links` (the Python side from the repo root, with its environment):
+
+- `python packages/tracker/test/edlib_cases.py /tmp/cases.json`, then `npm run test:edlib -- /tmp/cases.json`: the
+  alignments against Python's edlib, case by case (random and real).
+- `npm run test:follow -- sounds.json clips.jsonl out.jsonl`: the search on recorded hearing, clip by clip. The
+  training repo's `scripts/asr/test_following_device.py` prepares the files and compares it with the server's search.
+- `npm run test:live -- <talqin-web>/public/sherpa-onnx <streaming model folder> <bundle>`: the real WebAssembly model
+  and the tracker on whole recordings, as a phone would run them (see the top of `test/replay_live.ts`).
+- `npm run typecheck`.
