@@ -8,6 +8,7 @@ venv/
 web/node_modules/
 web/dist/
 web/*.tsbuildinfo
+web/test/.out/
 
 # Generated at first run (the Quran index)
 data/quran_index.json

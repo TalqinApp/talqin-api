@@ -31,6 +31,26 @@ export async function openMic(onChunk: (pcm: Float32Array) => void): Promise<() 
   }
 }
 
+/** 16 kHz audio as a WAV file (16-bit), to save a recitation (?debug: to send it to whoever looks into a problem). */
+export function wavFile(pcm: Float32Array): Blob {
+  const out = new DataView(new ArrayBuffer(44 + pcm.length * 2))
+  const text = (at: number, s: string) => [...s].forEach((c, i) => out.setUint8(at + i, c.charCodeAt(0)))
+  text(0, 'RIFF')
+  out.setUint32(4, 36 + pcm.length * 2, true)
+  text(8, 'WAVEfmt ')
+  out.setUint32(16, 16, true)
+  out.setUint16(20, 1, true) // PCM
+  out.setUint16(22, 1, true) // mono
+  out.setUint32(24, SR, true)
+  out.setUint32(28, SR * 2, true)
+  out.setUint16(32, 2, true)
+  out.setUint16(34, 16, true)
+  text(36, 'data')
+  out.setUint32(40, pcm.length * 2, true)
+  pcm.forEach((v, i) => out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 0x7fff, true))
+  return new Blob([out], { type: 'audio/wav' })
+}
+
 /** Any audio file the browser can play (mp3, m4a, wav, ogg...) as 16 kHz mono. */
 export async function decodeFile(file: File): Promise<Float32Array> {
   const ctx = new AudioContext()

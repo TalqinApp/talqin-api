@@ -4,10 +4,12 @@ import {
   BookIcon, CheckIcon, ExpandIcon, EyeOffIcon, InfoIcon, Logo, MicIcon, NextIcon, PrevIcon,
   SearchIcon, ShrinkIcon, StopIcon, UploadIcon,
 } from './icons'
+import { wavFile } from './audio'
 import { hideLoader } from './loader'
 import MistakePopup, { type Popup } from './MistakePopup'
 import PlayButtons from './PlayButtons'
 import QuranText from './QuranText'
+import { device, useDevice, type StreamInfo } from './tracker/device'
 import type { Extra, Mode, Piece, QuranData, Verdict, WordVerdict } from './types'
 import { useRecitation } from './useRecitation'
 
@@ -33,6 +35,7 @@ const STATUS = {
   file: ['يحلّل الملف…', 'bg-amber-500 animate-pulse'],
   finishing: ['ينهي آخر مقطع…', 'bg-amber-500 animate-pulse'],
 }
+const debugPage = new URLSearchParams(location.search).has('debug') // ?debug: tools for looking into a problem
 const TOOL = 'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition hover:bg-white disabled:opacity-40'
 
 function Empty({ icon, text }: { icon: ReactNode; text: string }) {
@@ -74,7 +77,7 @@ const PieceList = memo(function PieceList(props: { pieces: Piece[]; quran: Quran
 
 export default function App() {
   const [quran, setQuran] = useState<QuranData | null>(null)
-  const [info, setInfo] = useState<{ model: string; device: string; int8: boolean } | null>(null)
+  const [info, setInfo] = useState<{ model: string; device: string; int8: boolean; stream: StreamInfo | null } | null>(null)
   const [mode, setMode] = useState<Mode>('memorize')
   const [sura, setSura] = useState(0) // 0: found from the recitation
   const [ayah, setAyah] = useState(1)
@@ -100,6 +103,7 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onChange)
   }, [])
   const r = useRecitation()
+  const local = useDevice() // the streaming model on this device: following the reciter here instead of on the server
 
   useEffect(() => {
     fetch('/api/quran').then((res) => res.json()).then(setQuran)
@@ -108,6 +112,10 @@ export default function App() {
   useEffect(() => {
     if (quran) hideLoader()
   }, [quran])
+  // Once the page is up: get the device's model ready in the background (downloaded once, then kept by the browser).
+  useEffect(() => {
+    if (info && quran) device.prepare(info.stream, quran)
+  }, [info, quran])
 
   useEffect(() => {
     try {
@@ -239,6 +247,12 @@ export default function App() {
         <span className={`h-2 w-2 rounded-full ${statusDot}`} />
         {statusText}
       </span>
+      {busy && r.tracking && (
+        <span className="rounded-full bg-gray-100 px-3 py-1.5 text-gray-600"
+          title={r.tracking === 'device' ? 'يتابع جهازك موضع التلاوة بنفسه' : 'يتابع الخادم موضع التلاوة'}>
+          التتبّع: {r.tracking === 'device' ? 'جهازك' : 'الخادم'}
+        </span>
+      )}
       {place && (
         <span className="rounded-full bg-emerald-50 px-3 py-1.5 font-bold text-emerald-800">
           سورة {name(place[1])} · {place[2] ? `الآية ${place[2]}` : 'البسملة'} · صفحة {index.pageOf(at!)[0]}
@@ -274,6 +288,17 @@ export default function App() {
               <span className="h-2 w-2 rounded-full bg-emerald-500" />
               <span className="hidden sm:inline">{info.model}</span>
               <span className="rounded-full bg-white px-1.5 py-0.5 font-bold text-emerald-700">{info.device === 'cuda' ? 'GPU' : info.int8 ? 'CPU · int8' : 'CPU'}</span>
+              {local.kind === 'loading' && (
+                <span className="rounded-full bg-white px-1.5 py-0.5 text-emerald-700" dir="rtl" title="نموذج صغير يتابع التلاوة على جهازك، يُنزَّل مرة واحدة">
+                  تجهيز التتبّع على جهازك {Math.round((100 * local.loaded) / Math.max(local.total, 1))}%
+                </span>
+              )}
+              {local.kind === 'ready' && (
+                <span className="rounded-full bg-white px-1.5 py-0.5 text-emerald-700" dir="rtl"
+                  title={`يتابع جهازك موضع التلاوة بنفسه (${local.speed.toFixed(1)}× أسرع من التلاوة)`}>
+                  التتبّع على جهازك
+                </span>
+              )}
             </span>
           )}
         </div>
@@ -486,6 +511,17 @@ export default function App() {
         {error && <div className="pointer-events-auto mx-auto mb-2 w-fit max-w-full">{error}</div>}
         <div className="pointer-events-auto mx-auto flex w-fit max-w-full flex-wrap items-center justify-center gap-2 rounded-2xl border border-emerald-100 bg-white/90 p-2 shadow-xl shadow-emerald-900/10 backdrop-blur">
           {startButton('px-6 py-3 text-base')}
+          {debugPage && !busy && r.pieces.length > 0 && (
+            <button className="btn-soft px-4 py-3 text-sm" title="للتجربة: تسجيل آخر تلاوة بصيغة WAV"
+              onClick={() => {
+                const a = document.createElement('a')
+                a.href = URL.createObjectURL(wavFile(r.clip(0, 1e9)))
+                a.download = `talqin-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.wav`
+                a.click()
+              }}>
+              حفظ التسجيل
+            </button>
+          )}
           <span className="flex flex-wrap items-center justify-center gap-2 text-sm">{pills}</span>
         </div>
       </div>

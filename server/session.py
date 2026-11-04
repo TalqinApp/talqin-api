@@ -5,6 +5,11 @@ the Quran -> checker.py gives every word a verdict (only when mistakes are check
 or finding an ayah skips it). While the person speaks (mic only) the model re-hears the last few seconds
 (4 s about every 0.6 s on a GPU, 8 s every 0.8 s on a CPU) to move the "you are here" marker, or, while the
 place is unknown, to show the likely ayahs.
+
+When the page follows the reciter on the device itself (stream.py: start with "tracker": "device"), that live
+re-hearing is skipped: the device moves the marker and finds the ayah, and tells the server where it heard the
+reciter ("place" messages). This server then only judges the phrases (memorize), placing each from its own last
+place, else from the device's, else by its whole-Quran search (CPU only: the phrase is heard already).
 """
 import queue
 import time
@@ -17,6 +22,7 @@ from .asr import SR, Ear
 from .checker import check, to_arabic, verdicts
 from .locate import Locator
 from .quran import Quran
+from .stream import load as load_stream, sounds as stream_sounds
 from .vad import PAD_S, Pieces
 
 # mic, live marker: how often it may move (each time the model is free again), and the seconds re-heard to move it
@@ -41,6 +47,8 @@ class Engine:
         self.loc = Locator(self.quran)
         self.istiadha = self.quran.encode(" ".join(t for _, t in self.quran.istiadha).split())
         log(f"model {self.ear.name} loaded on {self.ear.device}{' (int8)' if self.ear.int8 else ''}: {self.ear.memory()}")
+        self.stream = load_stream(self.ear.vocab)  # the small model the page may run on the device, or None
+        self.sounds = stream_sounds(self.quran, self.loc, self.istiadha) if self.stream else None
 
     def where(self, w0, w1):
         """'البقرة 2:5–2:6' for the log."""
@@ -58,6 +66,11 @@ class Session:
     def start(self, msg):
         self.source = msg.get("source", "mic")
         self.checking = msg.get("check", True)  # False: follow the place only, no verdicts (faster)
+        # The device follows the reciter itself: no live re-hearing here (mic only; a file is heard here as before).
+        self.device = msg.get("tracker") == "device" and self.source == "mic"
+        self.dev = []  # where the device heard the reciter: (second of the audio, first word, last word)
+        self.placed = []  # this server's places of the phrases: (start s, end s, first word, last word)
+        self.busy = {"live": 0.0, "phrases": 0.0}  # seconds the model spent hearing, for the log at the end
         self.every, self.follow_s = LIVE[self.e.ear.device]
         self.pieces = Pieces(self.pieces.vad if self.pieces else None)  # the same voice detector, from a fresh start
         self.heard_s, self.next_interim = 0.0, self.every
@@ -104,6 +117,8 @@ class Session:
             self.heard_s += len(data) / SR
             for p in self.pieces.feed(data):
                 self.final(p)
+            if self.device:
+                return  # the device follows the reciter (and finds the place): no live re-hearing here
             self.voice_back()
             if self.source == "mic" and self.heard_s >= self.next_interim and self.inbox.qsize() < 3:
                 self.next_interim = self.heard_s + self.every
@@ -111,15 +126,24 @@ class Session:
         elif data["type"] == "start":
             self.start(data)
             log(f"── start: {self.source}, place {'unknown' if self.pos is None else self.e.where(data['word'], data['word'])}"
-                f", {'mistakes checked' if self.checking else 'following only'}")
+                f", {'mistakes checked' if self.checking else 'following only'}"
+                f"{', followed on the device' if self.device else ''}")
             self.send({"type": "started"})
         elif data["type"] == "stop":
             for p in self.pieces.flush():
                 self.final(p)
-            log(f"── stop after {self.heard_s:.1f} s of audio")
+            log(f"── stop after {self.heard_s:.1f} s of audio", *self.summary())
             self.send({"type": "done"})
         elif data["type"] == "seek":
             self.at(data["word"])
+        elif data["type"] == "place":  # the device heard the reciter at words w0..w1, at second t of the audio
+            self.dev.append((data["t"], data["w0"], data["w1"]))
+            if data.get("found") and self.pos is None:  # found there: follow on from there, as a found interim does
+                self.at(data["w0"])
+                log(f"device FOUND {self.e.where(data['w0'], data['w1'])} «{self.e.quran.text[data['w1']]}»")
+        elif data["type"] == "tracker" and not data.get("device", True):  # the device fell behind: the server takes over
+            self.device = False
+            log("device tracking stopped (too slow there): the server moves the marker again")
 
     def place_json(self, p):
         Q = self.e.quran
@@ -144,6 +168,7 @@ class Session:
         t = time.time()
         heard, _, _ = self.e.ear.hear(tail)
         took = time.time() - t
+        self.busy["live"] += took
         q = Q.encode(heard)
         if len(q) >= 10:
             k = self.istiadha_end(heard)
@@ -174,6 +199,7 @@ class Session:
             t = time.time()
             heard, _, _ = self.e.ear.hear(tail)
             took += time.time() - t
+            self.busy["live"] += time.time() - t
             p = self.e.loc.follow(self.e.quran.encode(heard), self.pos) if len(heard) >= 4 else None
             if (p is not None and p.score >= 0.55 and not p.maybe) or len(tail) == len(audio):
                 break  # sure, or the whole piece was heard already
@@ -197,6 +223,7 @@ class Session:
         t = time.time()
         heard, conf, times = self.e.ear.hear(p.audio)
         took = time.time() - t
+        self.busy["phrases"] += took
         if not heard:  # a click or a breath: nothing to show
             return
         times = [round(p.t0 + t, 3) for t in times]
@@ -231,11 +258,48 @@ class Session:
                 return L.follow(q, self.e.quran.word_start[wide[0].w0]), wide
         return None, cands
 
+    def device_anchor(self, t0):
+        """Where the device heard the reciter by second t0 (the end of its last place up to then), else where it
+        first did after: a sound position to follow from, or None."""
+        Q = self.e.quran
+        last = [w1 for t, _, w1 in self.dev if t <= t0]
+        if last:
+            return Q.word_start[last[-1]] + len(Q.toks[last[-1]])
+        return Q.word_start[self.dev[0][1]] if self.dev else None
+
+    def summary(self):
+        """Lines for the log at the end of a recitation: the model's work, and how the device's place compared."""
+        busy = sum(self.busy.values())
+        out = [f"model busy {busy:.1f} s = {60 * busy / max(self.heard_s, 1e-9):.1f} s per minute of recitation "
+               f"(live marker {self.busy['live']:.1f} s, phrases {self.busy['phrases']:.1f} s)"]
+        if self.dev:
+            Q, same, differ = self.e.quran, 0, []
+            for t0, t1, w0, w1 in self.placed:
+                # the device's places around the phrase's end (it tells the last words up to about a second later)
+                near = [(t, d1) for t, _, d1 in self.dev if t1 - 0.5 <= t <= t1 + 2.0]
+                if not near:
+                    continue
+                if any(abs(d1 - w1) <= 1 for _, d1 in near):
+                    same += 1
+                else:
+                    d1 = min(near, key=lambda x: abs(x[0] - t1 - 0.6))[1]
+                    differ.append(f"{t0:.1f}–{t1:.1f} s: server {self.e.where(w0, w1)} «{Q.text[w1]}», "
+                                  f"device «{Q.text[d1]}» {self.e.where(d1, d1)}")
+            out.append(f"device and server at the same word at {same} of {same + len(differ)} phrase ends")
+            out += differ[:20]
+        return out
+
     def judge(self, heard, conf, times, p, msg):
         Q, L = self.e.quran, self.e.loc
         q = Q.encode(heard)
         place = L.follow(q, self.pos) if self.pos is not None else None
-        if place is None or place.score < 0.6:  # unknown or lost: search the whole Quran
+        if (place is None or place.score < 0.6) and self.device:  # lost or not placed yet: from the device's place
+            anchor = self.device_anchor(p.t0)
+            if anchor is not None and anchor != self.pos:
+                near = L.follow(q, anchor)
+                if place is None or near.score > place.score:
+                    place = near
+        if place is None or place.score < 0.6:  # unknown or lost: search the whole Quran (only CPU: heard already)
             found, cands = self.find(q)
             msg["candidates"] = [self.place_json(c) for c in cands]
             if found and (place is None or found.score >= place.score + 0.15):
@@ -263,3 +327,4 @@ class Session:
             words, extras = [{"w": x["w"], "v": "ok", "t0": x["t0"], "t1": x["t1"]} for x in words], []
         msg.update(w0=w0, w1=w1, score=place.score, words=words, extras=extras)
         self.pos, self.last_word = Q.word_start[w1] + len(Q.toks[w1]), w1
+        self.placed.append((p.t0, p.t1, w0, w1))

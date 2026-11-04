@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "node node_modules/vite/bin/vite.js",
-    "build": "node node_modules/typescript/bin/tsc -b && node node_modules/vite/bin/vite.js build"
+    "build": "node node_modules/typescript/bin/tsc -b && node node_modules/vite/bin/vite.js build",
+    "test:edlib": "node node_modules/esbuild/bin/esbuild test/edlib_parity.ts --bundle --platform=node --format=esm --log-level=warning --outfile=test/.out/edlib_parity.mjs && node test/.out/edlib_parity.mjs",
+    "test:follow": "node node_modules/esbuild/bin/esbuild test/replay_follow.ts --bundle --platform=node --format=esm --log-level=warning --outfile=test/.out/replay_follow.mjs && node test/.out/replay_follow.mjs",
+    "test:live": "node node_modules/esbuild/bin/esbuild test/replay_live.ts --bundle --platform=node --format=esm --target=node20 --log-level=warning --outfile=test/.out/replay_live.mjs && node test/.out/replay_live.mjs"
   },
   "dependencies": {
     "react": "^18.3.1",
