@@ -8,7 +8,7 @@ It runs the Talqin models and adds what is needed around them: pause detection, 
 
 Talqin is three repos:
 
-- **talqin-api** (this one): the engine and the API, in Python, plus `@talqin/tracker` (`packages/tracker`), the on-device following that the web page and the app share.
+- **talqin-api** (this one): the engine and the API, in Python, plus the on-device following: `@talqin/tracker` (`packages/tracker`, TypeScript, for the web page) and its Dart copy `talqin_tracker` (`packages/tracker_dart`, for the app).
 - **talqin-web**: the web page; it calls this API.
 - **talqin-mobile**: the phone app.
 
@@ -23,7 +23,7 @@ Talqin is three repos:
 
 - Linux (tested) or Windows (not tested yet, see below)
 - Python 3.11
-- Node.js 18 or newer, only for the tracker's tests (`packages/tracker`)
+- Node.js 18 or newer and Dart 3.5 or newer, only for the trackers' tests (`packages/tracker`, `packages/tracker_dart`)
 - About 3 GB of free RAM
 - Optional: an NVIDIA GPU with about 2 GB of free memory
 
@@ -224,7 +224,7 @@ The streaming model hears less exactly than the main model, so the verdicts alwa
 
 To check the engine on a recording without a browser, run `python -m talqin.check recitation.flac`, or add `--from 2:1` to check it as recited from memory from that ayah. It prints where each piece was found and the words it flagged. With no recording, it runs its checks with no audio (look-alike ayahs followed in order, a stop missed at a Mushaf stop sign).
 
-The on-device tracker's tests (it must give exactly the server's answers) are described in `packages/tracker/README.md`.
+The on-device trackers' tests (they must give exactly the server's answers) are described in `packages/tracker/README.md` and `packages/tracker_dart/README.md`.
 
 ## The model
 

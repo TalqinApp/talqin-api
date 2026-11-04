@@ -2,7 +2,8 @@
 
 Follows a Quran recitation on the device (a browser, a phone app): the streaming model's sounds are placed in the
 Quran by the same search as the Talqin API's server (`talqin/locate.py`), so the marker moves, the ayah is found and
-the phrases are placed without the server. Used by talqin-web, and by talqin-mobile.
+the phrases are placed without the server. Used by talqin-web. talqin-mobile uses its Dart copy, `../tracker_dart`:
+a change here goes there too (and into the Python), and the tests below show they still agree.
 
 - `edlib.ts`: the two edlib alignments the search uses, giving exactly edlib's answers.
 - `locate.ts`: `talqin/locate.py`, line for line (follow, candidates, clear).
@@ -12,7 +13,7 @@ the phrases are placed without the server. Used by talqin-web, and by talqin-mob
   jump to the next word after a pause, phrases cut at pauses.
 - `protocol.ts`: the API's messages and answers (`docs/protocol.md`).
 
-It is TypeScript source, no build step: Vite (web) and Metro (React Native) compile it.
+It is TypeScript source, no build step: Vite (the web page) compiles it.
 
 ## Use
 
@@ -40,4 +41,7 @@ From this folder, after `npm install --no-bin-links` (the Python side from the r
   training repo's `scripts/asr/test_following_device.py` prepares the files and compares it with the server's search.
 - `npm run test:live -- <talqin-web>/public/sherpa-onnx <streaming model folder> <bundle>`: the real WebAssembly model
   and the tracker on whole recordings, as a phone would run them (see the top of `test/replay_live.ts`).
+- `npm run test:trace -- <runtime dir> <model dir> <bundle> trace.jsonl`: what this tracker did on whole recordings,
+  step by step, for `../tracker_dart/test/replay_trace.dart` to check the Dart copy against (see the top of
+  `test/record_trace.ts`).
 - `npm run typecheck`.

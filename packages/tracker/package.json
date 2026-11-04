@@ -15,7 +15,8 @@
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit -p .",
     "test:edlib": "node node_modules/esbuild/bin/esbuild test/edlib_parity.ts --bundle --platform=node --format=esm --log-level=warning --outfile=test/.out/edlib_parity.mjs && node test/.out/edlib_parity.mjs",
     "test:follow": "node node_modules/esbuild/bin/esbuild test/replay_follow.ts --bundle --platform=node --format=esm --log-level=warning --outfile=test/.out/replay_follow.mjs && node test/.out/replay_follow.mjs",
-    "test:live": "node node_modules/esbuild/bin/esbuild test/replay_live.ts --bundle --platform=node --format=esm --target=node20 --log-level=warning --outfile=test/.out/replay_live.mjs && node test/.out/replay_live.mjs"
+    "test:live": "node node_modules/esbuild/bin/esbuild test/replay_live.ts --bundle --platform=node --format=esm --target=node20 --log-level=warning --outfile=test/.out/replay_live.mjs && node test/.out/replay_live.mjs",
+    "test:trace": "node node_modules/esbuild/bin/esbuild test/record_trace.ts --bundle --platform=node --format=esm --target=node20 --log-level=warning --outfile=test/.out/record_trace.mjs && node test/.out/record_trace.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.21.5",

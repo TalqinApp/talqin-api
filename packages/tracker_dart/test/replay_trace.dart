@@ -1,0 +1,79 @@
+// The Dart tracker against the TypeScript one, step by step on whole recordings: ../tracker/test/record_trace.ts
+// kept, for every 0.1 s of audio, the sounds the real model wrote and what the TypeScript tracker answered; here the
+// same audio and sounds go into lib/src/tracker.dart, which must answer exactly the same (every message, every number)
+// and let the model start afresh at the same moments.
+// Run from packages/tracker_dart/:  dart run test/replay_trace.dart <bundle dir> <trace.jsonl>
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:talqin_tracker/talqin_tracker.dart';
+
+bool same(Object? a, Object? b) {
+  if (a is num && b is num) return a == b;
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!same(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (a is Map && b is Map) {
+    if (a.length != b.length) return false;
+    for (final k in a.keys) {
+      if (!b.containsKey(k) || !same(a[k], b[k])) return false;
+    }
+    return true;
+  }
+  return a == b;
+}
+
+void main(List<String> args) {
+  final bundle = args[0];
+  final sounds = Sounds(jsonDecode(File('$bundle/sounds.json').readAsStringSync()) as Map<String, dynamic>);
+  final words = jsonDecode(File('$bundle/words.json').readAsStringSync()) as Map<String, dynamic>;
+  final tracker = Tracker(sounds, Locator(sounds), Uint8List.fromList((words['sura'] as List).cast<int>()),
+      Uint16List.fromList((words['ayah'] as List).cast<int>()));
+  Float32List? audio;
+  var steps = 0, messages = 0, bad = 0, run = '';
+  final watch = Stopwatch()..start();
+  void differ(String what, Object? want, Object? got) {
+    if (++bad <= 10) print('DIFFERENT $run, $what:\n   TypeScript ${jsonEncode(want)}\n   Dart       ${jsonEncode(got)}');
+  }
+
+  List<Token> tokens(Object? xs) =>
+      [for (final x in xs as List) (code: (x as List)[0] as int, t: (x[1] as num).toDouble())];
+  for (final line in File(args[1]).readAsLinesSync()) {
+    if (line.isEmpty) continue;
+    final step = jsonDecode(line) as Map<String, dynamic>;
+    if (step.containsKey('rec')) {
+      run = '${step['rec']} ${step['how']}';
+      final bytes = File('$bundle/${step['rec']}.f32').readAsBytesSync();
+      audio = bytes.buffer.asFloat32List(bytes.offsetInBytes, bytes.lengthInBytes ~/ 4);
+      final o = step['opts'] as Map<String, dynamic>;
+      tracker.start(step['word'] as int?, TrackOptions(
+          find: o['find'] as bool, jumps: o['jumps'] as bool, pieces: o['pieces'] as bool, places: o['places'] as bool));
+      continue;
+    }
+    steps++;
+    final k = step['k'];
+    final List<Message> out;
+    if (k == 'stop') {
+      out = tracker.stop();
+    } else if (k == 'flush') {
+      out = tracker.update(Float32List(0), tokens(step['tokens']), (step['heardS'] as num).toDouble());
+    } else {
+      final at = k as int;
+      final pcm = Float32List.fromList(Float32List.sublistView(audio!, at, at + 1600 > audio.length ? audio.length : at + 1600));
+      out = tracker.update(pcm, tokens(step['tokens']), (step['heardS'] as num).toDouble());
+      final can = tracker.canRestart();
+      if (can != step['can']) differ('at ${at / 16000} s, may the model restart', step['can'], can);
+    }
+    final got = [for (final m in out) m.toJson()];
+    messages += got.length;
+    if (!same(step['out'], jsonDecode(jsonEncode(got)))) differ('at step $k', step['out'], got);
+  }
+  print('$steps steps, $messages messages in ${(watch.elapsedMilliseconds / 1000).toStringAsFixed(1)} s: '
+      '${bad > 0 ? '$bad DIFFERENT' : 'all the same as the TypeScript tracker'}');
+  exit(bad > 0 ? 1 : 0);
+}

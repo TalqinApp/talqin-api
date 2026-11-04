@@ -1,0 +1,411 @@
+// The reciter followed on the device: talqin/session.py's live tracking (the marker, the words just said, finding
+// the ayah) on the streaming model's sounds, with the same rules and thresholds (the Dart copy of
+// packages/tracker/src/tracker.ts). Phrases are cut at pauses as talqin/vad.py does, with the model's own sounds
+// standing in for silero. Plain logic: the app runs it in a background isolate, test/replay_trace.dart on recordings.
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'edlib.dart';
+import 'hearing.dart';
+import 'locate.dart';
+import 'protocol.dart';
+import 'sounds.dart';
+
+const int _frame = 512; // 32 ms, as vad.py
+const double _pauseS = 0.45; // a silence this long ends the phrase (vad.py)
+const double _loudDb = 12; // vad.py's loudness rule: this much over the room's noise floor starts voice...
+const double _keepDb = 8; // ...and voice goes on while this much over it...
+const double _rangeDb = 25; // ...if also within this much of the loud parts
+const double _floorGapDb = 20;
+const double _levelsS = 15;
+const double _settleS = 0.6; // the model writes a sound up to this long after it is said: later audio may still hide some
+const double _restartS = 1.0; // in a silence this long the model may start afresh (its training pieces start after a pause)
+const double _maxS = 25; // longer phrases are cut at their longest gap between sounds (vad.py)
+const double _minS = 0.6; // live: a phrase shorter than this is not looked at yet (session.interim)
+const double _liveS = 4; // live: the last seconds placed near where the reciter was, then _tailS if that was not sure
+const double _tailS = 8;
+const double _findEveryS = 0.6; // live, place unknown: how often the whole Quran is searched
+const double _backS = 0.2; // following: voice back this long after a pause (not a click) moves the marker to the next word
+
+/// What the device does on its own. Reciting from memory, the server judges every phrase and is told where the device
+/// heard the reciter; following and finding, the device does it all.
+class TrackOptions {
+  final bool find; // search the whole Quran while the place is unknown (else wait for the app to give the place)
+  final bool jumps; // following: move the marker to the next word as the voice comes back after a pause
+  final bool pieces; // send each placed phrase (as the server's "piece" messages)
+  final bool places; // send where it heard the reciter ("place" messages, for the server)
+
+  const TrackOptions({required this.find, required this.jumps, required this.pieces, required this.places});
+
+  /// The device all alone (following, finding).
+  static const alone = TrackOptions(find: true, jumps: true, pieces: true, places: false);
+
+  /// Reciting from memory: the server judges each phrase and is told where the device heard the reciter.
+  static const memorize = TrackOptions(find: true, jumps: false, pieces: false, places: true);
+}
+
+double _log10(double x) => math.log(x) / math.ln10;
+
+/// vad.py's loudness rule over the room's noise floor, frame by frame: when the voice is on, and the pauses (at least
+/// _pauseS without voice) of the last seconds.
+class _Loudness {
+  double lastVoiceT = double.negativeInfinity; // end of the last frame that was voice, in seconds of the recording
+  double backAt = double.negativeInfinity; // when the voice last came back after a pause
+  List<List<double>> pauses = []; // recent pauses [start, end], the last one maybe still going on (end = infinity)
+  int _quietRun = 0; // frames without voice just before this one
+  final List<double> _levels = []; // the last _levelsS of frame levels, in order
+  final List<double> _sorted = []; // the same, sorted
+  Float32List _rest = Float32List(0);
+  bool _speaking = false;
+  int _n = 0;
+
+  void feed(Float32List pcm) {
+    final audio = Float32List(_rest.length + pcm.length)
+      ..setAll(0, _rest)
+      ..setAll(_rest.length, pcm);
+    final whole = audio.length - (audio.length % _frame);
+    _rest = Float32List.fromList(Float32List.sublistView(audio, whole));
+    final keep = (_levelsS * sampleRate / _frame).round();
+    for (var k = 0; k < whole; k += _frame) {
+      var sum = 0.0;
+      for (var i = k; i < k + _frame; i++) {
+        sum += audio[i] * audio[i];
+      }
+      final db = 10 * _log10(sum / _frame + 1e-10);
+      _levels.add(db);
+      _sorted.insert(_lowerBound(_sorted, db), db);
+      if (_levels.length > keep) {
+        final old = _levels.removeAt(0);
+        _sorted.removeAt(_lowerBound(_sorted, old));
+      }
+      double pct(double p) {
+        final x = (p / 100) * (_sorted.length - 1);
+        final lo = x.floor();
+        return _sorted[lo] + (_sorted[math.min(lo + 1, _sorted.length - 1)] - _sorted[lo]) * (x - lo);
+      }
+
+      final peak = pct(90);
+      final floor = math.min(pct(5), peak - _floorGapDb);
+      final start = db > math.max(floor + _loudDb, peak - _rangeDb);
+      final goesOn = db > math.max(floor + _keepDb, peak - _rangeDb);
+      _speaking = start || (_speaking && goesOn);
+      final t = (_n * _frame) / sampleRate; // this frame's start
+      if (_speaking) {
+        if ((_quietRun * _frame) / sampleRate >= _pauseS) {
+          backAt = t;
+          pauses.last[1] = t;
+        }
+        _quietRun = 0;
+        lastVoiceT = t + _frame / sampleRate;
+      } else if (++_quietRun * _frame >= _pauseS * sampleRate && _quietRun * _frame < _pauseS * sampleRate + _frame) {
+        pauses.add([t + _frame / sampleRate - (_quietRun * _frame) / sampleRate, double.infinity]); // a pause just became long enough
+      }
+      _n++;
+    }
+    if (pauses.length > 50) pauses = pauses.sublist(pauses.length - 50);
+  }
+
+  static int _lowerBound(List<double> xs, double x) {
+    var lo = 0, hi = xs.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (xs[mid] < x) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  /// A pause between the sounds heard at seconds a and b: quiet from after a until b? (The model may place a sound a
+  /// little before or after its loudness ends, hence the slack at a; it often hears a soft first sound, such as ذ,
+  /// before it is loud, so the quiet ends at b.)
+  bool pauseBetween(double a, double b) => pauses.any((p) =>
+      p[0] >= a - 0.25 && p[0] < b && math.min(p[1], b + 0.1) - math.max(p[0], a - 0.25) >= _pauseS);
+}
+
+Uint8List _join(List<Uint8List> parts) {
+  final out = Uint8List(parts.fold(0, (n, p) => n + p.length));
+  var at = 0;
+  for (final p in parts) {
+    out.setAll(at, p);
+    at += p.length;
+  }
+  return out;
+}
+
+double _r3(double x) => (x * 1000).round() / 1000;
+
+class Tracker {
+  final Sounds s;
+  final Locator loc;
+  final Uint8List _sura; // of every word
+  final Uint16List _ayah; // of every word, 0 = basmala
+
+  TrackOptions opts = TrackOptions.alone;
+  int? _pos; // sound position where the reciter was (end of the last phrase placed)
+  int? _lastWord; // the last word heard (sure)
+  int? _shown; // the last word the marker showed
+  int? _guessed; // following: the word the marker jumped to as the voice came back
+  double _guessedAt = double.negativeInfinity; // ...for the voice that came back at this second
+  List<bool> _back = []; // did the reciter go back after each guess?
+  List<Uint8List> _recent = []; // sounds of the last unplaced phrases, searched together with the next one
+  List<Token> _piece = []; // the phrase being said
+  double _pieceT0 = 0;
+  _Loudness _loud = _Loudness();
+  double _lastTokenT = double.negativeInfinity;
+  double _heardS = 0;
+  double _nextFind = 0;
+  String _sent = ''; // the last place sent to the server
+
+  Tracker(this.s, this.loc, this._sura, this._ayah);
+
+  /// A new recitation, from word [word] (null: the place is unknown).
+  void start(int? word, TrackOptions options) {
+    opts = options;
+    _piece = [];
+    _loud = _Loudness();
+    _lastTokenT = double.negativeInfinity;
+    _heardS = _nextFind = 0;
+    _sent = '';
+    _guessedAt = double.negativeInfinity;
+    _back = [];
+    at(word);
+  }
+
+  /// The reciter is about to say word w (picked in the app, or found).
+  void at(int? w) {
+    if (w != null) w = math.min(math.max(w, 0), s.nWords - 1);
+    _pos = w != null ? s.wordStart[w] : null;
+    _lastWord = _shown = w != null ? w - 1 : null;
+    _recent = [];
+    _guessed = null;
+  }
+
+  /// New audio, and the sounds the model wrote meanwhile; [heardS]: seconds of audio given to the model so far.
+  /// A phrase ends at a pause: two sounds (or the last sound and what the model has surely written up to now) at
+  /// least _pauseS apart with that much quiet between them (a long madd is loud, so it does not end a phrase).
+  List<Message> update(Float32List pcm, List<Token> tokens, double heardS) {
+    _heardS = heardS;
+    _loud.feed(pcm);
+    final out = <Message>[..._voiceBack()];
+    for (final tok in tokens) {
+      final last = _piece.isEmpty ? null : _piece.last;
+      if (last != null && _loud.pauseBetween(last.t, tok.t)) out.addAll(_finish(_piece.length));
+      if (_piece.isEmpty) _pieceT0 = math.max(0.0, tok.t - 0.3);
+      _piece.add(tok);
+      _lastTokenT = tok.t;
+    }
+    if (_piece.isEmpty) return out;
+    final last = _piece.last;
+    final settled = heardS - _settleS; // every sound said before this is written by now
+    if (settled - last.t >= _pauseS && _loud.pauseBetween(last.t, settled)) return [...out, ..._finish(_piece.length)];
+    if (last.t - _pieceT0 > _maxS) out.addAll(_finish(_longestGap()));
+    if (tokens.isNotEmpty && _piece.isNotEmpty) out.addAll(_live());
+    return out;
+  }
+
+  /// session.voice_back: following, once the voice has been back for _backS after a pause, the reciter is most likely
+  /// at the word after the last one said (92.5% of pauses in the training recitations), so the marker goes there at
+  /// once, shown as a guess until the model hears it. Not for a reciter who went back after 2 of their last 4 pauses.
+  List<Message> _voiceBack() {
+    final at = _loud.backAt;
+    if (!opts.jumps || at <= _guessedAt || _heardS - at < _backS) return const [];
+    _guessedAt = at;
+    final w = _shown ?? _lastWord; // the phrase before the pause is often placed only after this
+    final recentBacks = _back.sublist(math.max(0, _back.length - 4)).where((b) => b).length;
+    if (w == null || w + 1 >= s.nWords || recentBacks >= 2) return const [];
+    _guessed = w + 1;
+    return [Interim(next: w + 1)];
+  }
+
+  /// The recitation ended (after the model's last sounds were given to update).
+  List<Message> stop() => _piece.isNotEmpty ? _finish(_piece.length) : const [];
+
+  /// Can the model start afresh now? Nothing pending, and a long silence up to the very last audio.
+  bool canRestart() =>
+      _piece.isEmpty &&
+      _heardS - _loud.lastVoiceT >= _restartS &&
+      _heardS - _settleS - _lastTokenT >= _restartS;
+
+  Uint8List _codes(Iterable<Token> toks) => Uint8List.fromList([for (final t in toks) t.code]);
+
+  /// Where to cut a phrase longer than _maxS: at the longest gap between two sounds in its second half.
+  int _longestGap() {
+    final p = _piece;
+    var best = p.length;
+    var gap = -1.0;
+    for (var i = math.max(1, p.length >> 1); i < p.length; i++) {
+      if (p[i].t - p[i - 1].t > gap) {
+        gap = p[i].t - p[i - 1].t;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  Candidate _candidate(Place p) =>
+      Candidate(w0: p.w0, w1: p.w1, sura: _sura[p.w0], ayah: _ayah[p.w0], ayahEnd: _ayah[p.w1], score: p.score);
+
+  /// For the server (memorize): where the device heard the reciter, when it changed.
+  List<Message> _place(int w0, int w1, [bool found = false]) {
+    if (!opts.places || (!found && _sent == '$w0-$w1')) return const [];
+    _sent = '$w0-$w1';
+    return [PlaceMessage(t: _r3(_heardS), w0: w0, w1: w1, found: found)];
+  }
+
+  /// session.interim: the marker while the reciter speaks, or the likely ayahs while the place is unknown.
+  List<Message> _live() {
+    final now = _heardS;
+    if (now - _pieceT0 < _minS) return const [];
+    if (_pos != null) {
+      Place? p;
+      for (final secs in const [_liveS, _tailS]) {
+        final tail = [for (final t in _piece) if (t.t >= now - secs) t];
+        final q = _codes(tail);
+        p = q.length >= 4 ? loc.follow(q, _pos!) : null;
+        if ((p != null && p.score >= 0.55 && p.maybe.isEmpty) || tail.length == _piece.length) break;
+      }
+      if (p == null || p.score < 0.55) return const [];
+      _shown = p.w1;
+      // "said": the words just recited, shown at once in memorize mode; only when the place is sure
+      final out = <Message>[Interim(word: p.w1, hasSaid: true, said: p.maybe.isNotEmpty ? null : (p.w0, p.w1))];
+      if (p.maybe.isNotEmpty) return out;
+      _lastWord = p.w1;
+      return [...out, ..._place(p.w0, p.w1)];
+    }
+    if (!opts.find || now < _nextFind) return const [];
+    _nextFind = now + _findEveryS;
+    var q = _codes(_piece.where((t) => t.t >= now - _tailS));
+    if (q.length < 10) return const [];
+    final k = _istiadhaEnd(q);
+    if (k != 0) {
+      q = Uint8List.sublistView(q, k);
+    } else if (_istiadhaStart(q)) {
+      return const []; // the isti'adha being said (أعوذ بالله is also in 2:67)
+    }
+    if (q.length < 10) return const [];
+    final (found, cands) = _find(q);
+    if (found != null) {
+      // placed while still speaking: the marker follows from now on, no pause needed
+      at(found.w0);
+      _lastWord = _shown = found.w1;
+      return [
+        Interim(word: found.w1, hasSaid: true, said: (found.w0, found.w1), found: true),
+        ..._place(found.w0, found.w1, true),
+      ];
+    }
+    return [Interim(candidates: [for (final c in cands) _candidate(c)])];
+  }
+
+  /// session.find: a clear place in the whole Quran, else with the phrases just before it.
+  (Place?, List<Place>) _find(Uint8List q) {
+    final cands = loc.candidates(q);
+    if (loc.clear(cands, q.length)) return (cands[0], cands);
+    if (_recent.isNotEmpty) {
+      final ctx = _join([..._recent, q]);
+      final wide = loc.candidates(ctx);
+      if (loc.clear(wide, ctx.length)) return (loc.follow(q, s.wordStart[wide[0].w0]), wide);
+    }
+    return (null, cands);
+  }
+
+  /// How many of the sounds are an isti'adha at the start of the phrase (0: none).
+  int _istiadhaEnd(Uint8List q) {
+    final ist = s.istiadha;
+    if (q.length < 0.7 * ist.length) return 0;
+    final text = Uint8List.sublistView(q, 0, math.min(q.length, ist.length + 6));
+    final (d, locs) = hw(Query(ist), text, 0, text.length);
+    final a = locs[0].start, b = locs[0].end;
+    return d <= 0.25 * ist.length && a != null && a <= 3 ? b + 1 : 0;
+  }
+
+  /// Are the sounds the start of an isti'adha, still being said?
+  bool _istiadhaStart(Uint8List q) {
+    final ist = s.istiadha;
+    final (d, locs) = hw(Query(q), ist, 0, ist.length);
+    final a = locs[0].start;
+    return d <= 0.25 * q.length && a != null && a <= 3;
+  }
+
+  /// A phrase ended (session.final + judge, placing only: the server judges the words).
+  List<Message> _finish(int upTo) {
+    final toks = _piece.sublist(0, upTo);
+    _piece = _piece.sublist(upTo);
+    final t0 = _pieceT0;
+    final t1 = toks.last.t + 0.3;
+    if (_piece.isNotEmpty) _pieceT0 = math.max(t1, _piece[0].t - 0.3);
+    var heard = _codes(toks);
+    final msg = Piece(t0: _r3(t0), t1: _r3(t1), heard: s.toArabic(heard));
+    final k = _istiadhaEnd(heard);
+    if (k != 0) {
+      msg.special = 'istiadha';
+      heard = Uint8List.sublistView(heard, k);
+    }
+    final out = <Message>[];
+    if (heard.length >= 4) {
+      final p = _judge(heard, msg);
+      if (p != null) out.addAll(_place(p.w0, p.w1));
+    }
+    return opts.pieces ? [msg, ...out] : out;
+  }
+
+  Place? _judge(Uint8List q, Piece msg) {
+    Place? place = _pos != null ? loc.follow(q, _pos!) : null;
+    if ((place == null || place.score < 0.6) && !opts.find) {
+      if (place != null && (place.score < 0.45 || q.length < 12)) place = null; // the app will give the place
+    } else if (place == null || place.score < 0.6) {
+      // unknown or lost: search the whole Quran
+      final (found, cands) = _find(q);
+      msg.candidates = [for (final c in cands) _candidate(c)];
+      if (found != null && (place == null || found.score >= place.score + 0.15)) {
+        place = found;
+        msg.found = true;
+      } else if (cands.isNotEmpty && cands[0].score >= 0.7 && !_hasAyah(cands[0])) {
+        place = null; // said before any surah: tells nothing about the place
+        msg.special = 'basmala';
+      } else if (place != null && (place.score < 0.45 || q.length < 12)) {
+        place = null; // a short piece that fits this badly is noise (humming, a cough), not recitation
+      }
+    }
+    if (place == null) {
+      if (msg.special != 'basmala' || _pos == null) {
+        _recent = [..._recent, q];
+        if (_recent.length > 2) _recent = _recent.sublist(_recent.length - 2);
+      }
+      return null;
+    }
+    _recent = [];
+    final w0 = place.w0, w1 = place.w1;
+    if (_guessed != null && msg.t0 >= _guessedAt - 0.5) {
+      // the marker jumped ahead as this phrase started: did the reciter go back instead? (The phrase before the
+      // pause is often placed only just after the jump: it does not count.)
+      _back.add(w0 < _guessed!);
+      _guessed = null;
+    }
+    // When each word was said, spread over the phrase by its sounds (only shown, never judged).
+    final first = s.wordStart[w0];
+    final total = s.after(w1) - first;
+    double at(int k) => _r3(msg.t0 + ((msg.t1 - msg.t0) * (k - first)) / total);
+    msg.words = [
+      for (var w = w0; w <= w1; w++) WordVerdict(w: w, v: Verdict.ok, t0: at(s.wordStart[w]), t1: at(s.after(w))),
+    ];
+    msg
+      ..w0 = w0
+      ..w1 = w1
+      ..score = place.score
+      ..extras = [];
+    _pos = s.after(w1);
+    _lastWord = w1;
+    if (_shown == null || _shown! < w1 || _shown! > w1 + 40) _shown = w1;
+    return place;
+  }
+
+  bool _hasAyah(Place p) {
+    for (var w = p.w0; w <= p.w1; w++) {
+      if (s.isBasmala[w] == 0) return true;
+    }
+    return false;
+  }
+}
