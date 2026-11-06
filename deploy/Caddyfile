@@ -1,0 +1,4 @@
+# HTTPS for the API (a certificate from Let's Encrypt, renewed by Caddy itself); WebSockets pass through as they are.
+core.talqin.app {
+	reverse_proxy api:8000
+}

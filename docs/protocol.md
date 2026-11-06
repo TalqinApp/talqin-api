@@ -15,10 +15,13 @@ A riwayah is named by its id: `warsh` for now (see `talqin/riwayat/`).
 | `GET /v1/riwayat/{id}/sounds` | The Quran as sounds, for following on the device (404 when the riwayah has no streaming model) |
 | `GET /v1/files/stream/{version}/{name}` | The streaming model's files (`model.int8.onnx`, `tokens.txt`); a version never changes, so cache them for good |
 | `WS /v1/riwayat/{id}/recite` | One recitation (below) |
+| `GET /v1/config` | The production server (`talqin.core`): `{website, min_app}`, the oldest app version it still serves |
 
 - `quran` and `sounds` are sent gzipped with an ETag: a client that has them already gets "304 not modified".
-- `RiwayahInfo`: `{id, name, short, model: {name, device, int8}, stream}`. `stream` is null without a streaming model,
-  else `{name, version, size, model, tokens}`, `model` and `tokens` being the paths of its two files on this server.
+- `RiwayahInfo`: `{id, name, short, model: {name, device, int8}, mistakes, stream}`. `stream` is null without a
+  streaming model, else `{name, version, size, model, tokens}`, `model` and `tokens` being the paths of its two files
+  on this server. `mistakes`: whether this server can check mistakes (false on the production server until the judging
+  server is there; missing from older servers, which always can).
 - Web pages at other addresses may call the API when they are listed in `TALQIN_ORIGINS` (CORS, and the same check for
   the WebSocket). A page at the API's own address (behind the same proxy) is always allowed, and so is an app (it
   sends no `Origin`).
@@ -48,9 +51,9 @@ hears.
 |---|---|
 | `{"type": "started"}` | `start` was received |
 | `{"type": "interim", ...}` | While the reciter speaks (mic only, and not with `tracker: device`): `word` the last word heard (the marker), `said` [w0, w1] the words just recited (only when the place is sure), `found` true when the place was found just now, `candidates` the likely places while it is unknown, `next` (following) the word the reciter is probably starting as the voice comes back after a pause |
-| `{"type": "piece", ...}` | At each pause, the phrase: `t0`, `t1` (seconds), `heard` (in Arabic letters), and when it was placed `w0`, `w1`, `score`, `words` (a verdict per word: `w`, `v` = ok \| tashkeel \| letter \| missing \| unsure, `t0`, `t1`, and for a flagged word `exp`, `got`, `conf`, `why`, `ways`), `extras` (extra words), `skipped` (words left out); else `candidates`. `special`: `istiadha` or `basmala`. `found`: placed by searching the whole Quran |
+| `{"type": "piece", ...}` | At each pause, the phrase: `t0`, `t1` (seconds), `heard` (in Arabic letters), and when it was placed `w0`, `w1`, `score`, `words` (a verdict per word: `w`, `v` = ok \| tashkeel \| letter \| missing \| unsure, `t0`, `t1`, and for a flagged word `exp`, `got`, `conf`, `why`, `ways`), `extras` (extra words), `skipped` (words left out); else `candidates`. `special`: `istiadha` or `basmala`. `found`: placed by searching the whole Quran. `elsewhere` (a candidate): heard in another surah than the reciter's after the recitation's first phrase; not placed, the client asks the reciter whether to go there (then `seek`) |
 | `{"type": "done"}` | After `stop`, once the last phrase is out |
-| `{"type": "error", "message": "..."}` | Something went wrong in the server; the recitation goes on |
+| `{"type": "error", "message": "..."}` | Something went wrong in the server; the recitation goes on. `mistakes-unavailable`: `check: true` on a server without the judging model (`mistakes: false` in `GET /v1/riwayat/{id}`) |
 
 Following only (`check: false`), the words of a piece all have `v: ok`.
 

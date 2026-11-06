@@ -1,0 +1,392 @@
+"""The reciter followed with the streaming model: the Python copy of packages/tracker/src/tracker.ts (and of
+packages/tracker_dart's tracker.dart), line for line, so the server follows the devices that cannot run the model
+exactly as the devices follow themselves. talqin/core/test_trace.py checks it against the TypeScript copy step by step.
+
+Same rules and thresholds as session.py's live tracking (the marker, the words just said, finding the ayah), on the
+streaming model's sounds; phrases are cut at pauses by vad.py's loudness rule, with the model's own sounds standing
+in for silero.
+"""
+import bisect
+import math
+from collections import namedtuple
+from dataclasses import dataclass
+
+import edlib
+
+SR = 16000
+FRAME = 512  # 32 ms, as vad.py
+PAUSE_S = 0.45  # a silence this long ends the phrase (vad.py)
+LOUD_DB = 12  # vad.py's loudness rule: this much over the room's noise floor starts voice...
+KEEP_DB = 8  # ...and voice goes on while this much over it...
+RANGE_DB = 25  # ...if also within this much of the loud parts
+FLOOR_GAP_DB = 20
+LEVELS_S = 15
+SETTLE_S = 0.6  # the model writes a sound up to this long after it is said: later audio may still hide some
+RESTART_S = 1.0  # in a silence this long the model may start afresh (its training pieces start after a pause)
+MAX_S = 25  # longer phrases are cut at their longest gap between sounds (vad.py)
+MIN_S = 0.6  # live: a phrase shorter than this is not looked at yet (session.interim)
+LIVE_S = 4  # live: the last seconds placed near where the reciter was, then TAIL_S if that was not sure
+TAIL_S = 8
+FIND_EVERY_S = 0.6  # live, place unknown: how often the whole Quran is searched
+BACK_S = 0.2  # following: voice back this long after a pause (not a click) moves the marker to the next word
+INF = math.inf
+
+Token = namedtuple("Token", "c t")  # a sound (its character) and when it was heard (seconds from the start)
+
+
+@dataclass(frozen=True)
+class TrackOptions:
+    find: bool  # search the whole Quran while the place is unknown (else wait for the page to give the place)
+    jumps: bool  # following: move the marker to the next word as the voice comes back after a pause
+    pieces: bool  # send each placed phrase (as the server's "piece" messages)
+    places: bool  # send where it heard the reciter ("place" messages, for the server)
+
+
+ALONE = TrackOptions(find=True, jumps=True, pieces=True, places=False)  # following and finding, all here
+MEMORIZE = TrackOptions(find=True, jumps=False, pieces=False, places=True)  # the judge judges each phrase
+
+
+def js_round3(x):
+    """Math.round(x * 1000) / 1000, as the other two copies round times: halves go up."""
+    y = x * 1000
+    f = math.floor(y)
+    return (f + 1 if y - f >= 0.5 else f) / 1000
+
+
+class Loudness:
+    """vad.py's loudness rule over the room's noise floor, frame by frame: when the voice is on, and the pauses (at
+    least PAUSE_S without voice) of the last seconds."""
+
+    def __init__(self):
+        self.last_voice_t = -INF  # end of the last frame that was voice, in seconds of the recording
+        self.back_at = -INF  # when the voice last came back after a pause
+        self.pauses = []  # recent pauses [start, end], the last one maybe still going on (end = inf)
+        self.quiet_run = 0  # frames without voice just before this one
+        self.levels = []  # the last LEVELS_S of frame levels, in order
+        self.sorted = []  # the same, sorted
+        self.rest = []
+        self.speaking = False
+        self.n = 0
+
+    def feed(self, pcm):
+        audio = self.rest + [float(x) for x in pcm]  # float32 samples, as exact doubles (as JavaScript reads them)
+        whole = len(audio) - len(audio) % FRAME
+        self.rest = audio[whole:]
+        keep = round(LEVELS_S * SR / FRAME)
+        for k in range(0, whole, FRAME):
+            s = 0.0
+            for x in audio[k:k + FRAME]:
+                s += x * x
+            db = 10 * math.log10(s / FRAME + 1e-10)
+            self.levels.append(db)
+            bisect.insort(self.sorted, db)
+            if len(self.levels) > keep:
+                old = self.levels.pop(0)
+                del self.sorted[bisect.bisect_left(self.sorted, old)]
+            peak = self.pct(90)
+            floor = min(self.pct(5), peak - FLOOR_GAP_DB)
+            start = db > max(floor + LOUD_DB, peak - RANGE_DB)
+            goes_on = db > max(floor + KEEP_DB, peak - RANGE_DB)
+            self.speaking = start or (self.speaking and goes_on)
+            t = self.n * FRAME / SR  # this frame's start
+            if self.speaking:
+                if self.quiet_run * FRAME / SR >= PAUSE_S:
+                    self.back_at = t
+                    self.pauses[-1][1] = t
+                self.quiet_run = 0
+                self.last_voice_t = t + FRAME / SR
+            else:
+                self.quiet_run += 1
+                if PAUSE_S * SR <= self.quiet_run * FRAME < PAUSE_S * SR + FRAME:
+                    self.pauses.append([t + FRAME / SR - self.quiet_run * FRAME / SR, INF])  # a pause just long enough
+            self.n += 1
+        if len(self.pauses) > 50:
+            self.pauses = self.pauses[-50:]
+
+    def pct(self, p):
+        x = p / 100 * (len(self.sorted) - 1)
+        lo = math.floor(x)
+        s = self.sorted
+        return s[lo] + (s[min(lo + 1, len(s) - 1)] - s[lo]) * (x - lo)
+
+    def pause_between(self, a, b):
+        """A pause between the sounds heard at seconds a and b: quiet from after a until b? (The model may place a
+        sound a little before or after its loudness ends, hence the slack at a; it often hears a soft first sound,
+        such as ذ, before it is loud, so the quiet ends at b.)"""
+        return any(s >= a - 0.25 and s < b and min(e, b + 0.1) - max(s, a - 0.25) >= PAUSE_S for s, e in self.pauses)
+
+
+class Tracker:
+    def __init__(self, sounds, locator, sura, ayah):
+        self.s, self.loc = sounds, locator
+        self.sura, self.ayah = sura, ayah  # of every word (ayah 0: basmala)
+        self.opts = ALONE
+        self.pos = None  # sound position where the reciter was (end of the last phrase placed)
+        self.last_word = None  # the last word heard (sure)
+        self.shown = None  # the last word the marker showed
+        self.guessed = None  # following: the word the marker jumped to as the voice came back
+        self.guessed_at = -INF  # ...for the voice that came back at this second
+        self.back = []  # did the reciter go back after each guess?
+        self.recent = []  # sounds of the last unplaced phrases, searched together with the next one
+        self.home = None  # the reciter's surah: searched first when the place is lost
+        self.settled = False  # a phrase was placed (or the place picked): another surah is only offered from now on
+        self.piece = []  # the phrase being said
+        self.piece_t0 = 0.0
+        self.loud = Loudness()
+        self.last_token_t = -INF
+        self.heard_s = 0.0
+        self.next_find = 0.0
+        self.sent = ""  # the last place sent to the server
+
+    def start(self, word, opts):
+        """A new recitation, from word `word` (None: the place is unknown)."""
+        self.opts = opts
+        self.piece = []
+        self.loud = Loudness()
+        self.last_token_t = -INF
+        self.heard_s = self.next_find = 0.0
+        self.sent = ""
+        self.guessed_at = -INF
+        self.back = []
+        self.at(word)
+        self.settled = False  # each recitation's first phrase may be anywhere in the Quran
+
+    def at(self, w):
+        """The reciter is about to say word w (picked on the page, or found)."""
+        if w is not None:
+            w = min(max(w, 0), self.s.n_words - 1)
+        self.pos = self.s.word_start[w] if w is not None else None
+        self.last_word = self.shown = w - 1 if w is not None else None
+        self.recent = []
+        self.guessed = None
+        self.home = self.sura[w] if w is not None else None
+        self.settled = w is not None
+
+    def update(self, pcm, tokens, heard_s):
+        """New audio, and the sounds the model wrote meanwhile; heard_s: seconds of audio given to the model so far.
+        A phrase ends at a pause: two sounds (or the last sound and what the model has surely written up to now) at
+        least PAUSE_S apart with that much quiet between them (a long madd is loud, so it does not end a phrase)."""
+        self.heard_s = heard_s
+        self.loud.feed(pcm)
+        out = self.voice_back()
+        for tok in tokens:
+            last = self.piece[-1] if self.piece else None
+            if last is not None and self.loud.pause_between(last.t, tok.t):
+                out += self.finish(len(self.piece))
+            if not self.piece:
+                self.piece_t0 = max(0, tok.t - 0.3)
+            self.piece.append(tok)
+            self.last_token_t = tok.t
+        if not self.piece:
+            return out
+        last = self.piece[-1]
+        settled = heard_s - SETTLE_S  # every sound said before this is written by now
+        if settled - last.t >= PAUSE_S and self.loud.pause_between(last.t, settled):
+            return out + self.finish(len(self.piece))
+        if last.t - self.piece_t0 > MAX_S:
+            out += self.finish(self.longest_gap())
+        if tokens and self.piece:
+            out += self.live()
+        return out
+
+    def voice_back(self):
+        """session.voice_back: following, once the voice has been back for BACK_S after a pause, the reciter is most
+        likely at the word after the last one said, so the marker goes there at once, shown as a guess until the model
+        hears it. Not for a reciter who went back after 2 of their last 4 pauses."""
+        at = self.loud.back_at
+        if not self.opts.jumps or at <= self.guessed_at or self.heard_s - at < BACK_S:
+            return []
+        self.guessed_at = at
+        w = self.shown if self.shown is not None else self.last_word  # the phrase before the pause is placed later
+        if w is None or w + 1 >= self.s.n_words or sum(self.back[-4:]) >= 2:
+            return []
+        self.guessed = w + 1
+        return [{"type": "interim", "next": w + 1}]
+
+    def stop(self):
+        """The recitation ended (after the model's last sounds were given to update)."""
+        return self.finish(len(self.piece)) if self.piece else []
+
+    def can_restart(self):
+        """Can the model start afresh now? Nothing pending, and a long silence up to the very last audio."""
+        return (not self.piece and self.heard_s - self.loud.last_voice_t >= RESTART_S
+                and self.heard_s - SETTLE_S - self.last_token_t >= RESTART_S)
+
+    @staticmethod
+    def codes(toks):
+        return "".join(t.c for t in toks)
+
+    def longest_gap(self):
+        """Where to cut a phrase longer than MAX_S: at the longest gap between two sounds in its second half."""
+        p = self.piece
+        best, gap = len(p), -1
+        for i in range(max(1, len(p) >> 1), len(p)):
+            if p[i].t - p[i - 1].t > gap:
+                gap = p[i].t - p[i - 1].t
+                best = i
+        return best
+
+    def candidate(self, p):
+        return {"w0": p.w0, "w1": p.w1, "sura": self.sura[p.w0], "ayah": self.ayah[p.w0], "ayah_end": self.ayah[p.w1],
+                "score": p.score}
+
+    def place(self, w0, w1, found=False):
+        """For the server (memorize): where the device heard the reciter, when it changed."""
+        if not self.opts.places or (not found and self.sent == f"{w0}-{w1}"):
+            return []
+        self.sent = f"{w0}-{w1}"
+        return [{"type": "place", "t": js_round3(self.heard_s), "w0": w0, "w1": w1, **({"found": found} if found else {})}]
+
+    def live(self):
+        """session.interim: the marker while the reciter speaks, or the likely ayahs while the place is unknown."""
+        now = self.heard_s
+        if now - self.piece_t0 < MIN_S:
+            return []
+        if self.pos is not None:
+            p = None
+            for secs in (LIVE_S, TAIL_S):
+                tail = [t for t in self.piece if t.t >= now - secs]
+                q = self.codes(tail)
+                p = self.loc.follow(q, self.pos) if len(q) >= 4 else None
+                if (p is not None and p.score >= 0.55 and not p.maybe) or len(tail) == len(self.piece):
+                    break
+            if p is None or p.score < 0.55:
+                return []
+            self.shown = p.w1
+            # "said": the words just recited, shown at once in memorize mode; only when the place is sure
+            out = [{"type": "interim", "word": p.w1, "said": None if p.maybe else [p.w0, p.w1]}]
+            if p.maybe:
+                return out
+            self.last_word = p.w1
+            return out + self.place(p.w0, p.w1)
+        if not self.opts.find or now < self.next_find:
+            return []
+        self.next_find = now + FIND_EVERY_S
+        q = self.codes(t for t in self.piece if t.t >= now - TAIL_S)
+        if len(q) < 10:
+            return []
+        k = self.istiadha_end(q)
+        if k:
+            q = q[k:]
+        elif self.istiadha_start(q):
+            return []  # the isti'adha being said (أعوذ بالله is also in 2:67)
+        if len(q) < 10:
+            return []
+        found, cands = self.find(q)
+        if found:
+            # placed while still speaking: the marker follows from now on, no pause needed
+            self.at(found.w0)
+            self.last_word = self.shown = found.w1
+            return [{"type": "interim", "word": found.w1, "said": [found.w0, found.w1], "found": True},
+                    *self.place(found.w0, found.w1, True)]
+        return [{"type": "interim", "candidates": [self.candidate(c) for c in cands]}]
+
+    def find(self, q, only=None, skip=None):
+        """session.find: a clear place in the whole Quran (only in surah `only`, or in all but surah `skip`), else with
+        the phrases just before it."""
+        cands = self.loc.candidates(q, 5, only=only, skip=skip)
+        if self.loc.clear(cands, len(q)):
+            return cands[0], cands
+        if self.recent:
+            ctx = "".join(self.recent) + q
+            wide = self.loc.candidates(ctx, 5, only=only, skip=skip)
+            if self.loc.clear(wide, len(ctx)):
+                return self.loc.follow(q, self.s.word_start[wide[0].w0]), wide
+        return None, cands
+
+    def istiadha_end(self, q):
+        """How many of the sounds are an isti'adha at the start of the phrase (0: none)."""
+        ist = self.s.istiadha
+        if len(q) < 0.7 * len(ist):
+            return 0
+        text = q[:len(ist) + 6]
+        m = edlib.align(ist, text, mode="HW", task="locations")
+        a, b = m["locations"][0]
+        return b + 1 if m["editDistance"] <= 0.25 * len(ist) and a is not None and a <= 3 else 0
+
+    def istiadha_start(self, q):
+        """Are the sounds the start of an isti'adha, still being said?"""
+        m = edlib.align(q, self.s.istiadha, mode="HW", task="locations")
+        a = m["locations"][0][0]
+        return m["editDistance"] <= 0.25 * len(q) and a is not None and a <= 3
+
+    def finish(self, up_to):
+        """A phrase ended (session.final + judge, placing only: the judge judges the words)."""
+        toks = self.piece[:up_to]
+        self.piece = self.piece[up_to:]
+        t0 = self.piece_t0
+        t1 = toks[-1].t + 0.3
+        if self.piece:
+            self.piece_t0 = max(t1, self.piece[0].t - 0.3)
+        heard = self.codes(toks)
+        msg = {"type": "piece", "t0": js_round3(t0), "t1": js_round3(t1), "heard": self.s.to_arabic(heard)}
+        k = self.istiadha_end(heard)
+        if k:
+            msg["special"] = "istiadha"
+            heard = heard[k:]
+        out = []
+        if len(heard) >= 4:
+            p = self.judge(heard, msg)
+            if p:
+                out += self.place(p.w0, p.w1)
+        return [msg, *out] if self.opts.pieces else out
+
+    def judge(self, q, msg):
+        place = self.loc.follow(q, self.pos) if self.pos is not None else None
+        if (place is None or place.score < 0.6) and not self.opts.find:
+            if place is not None and (place.score < 0.45 or len(q) < 12):
+                place = None  # the page will give the place
+        elif place is None or place.score < 0.6:
+            # unknown or lost: the rest of the reciter's surah, then the rest of the Quran
+            home = self.home
+            found, cands = self.find(q, only=home) if home is not None else (None, [])
+            if found and not self.has_ayah(found):
+                found = None  # a basmala: tells nothing about the place
+            if found is None:
+                found, others = self.find(q, skip=home)
+                cands = sorted(cands + others, key=lambda c: -c.score)[:5]
+            msg["candidates"] = [self.candidate(c) for c in cands]
+            if found and (place is None or found.score >= place.score + 0.15):
+                if self.settled and self.sura[found.w0] != home:
+                    msg["elsewhere"] = self.candidate(found)  # another surah: the reader is asked before going there
+                    place = None
+                else:
+                    place = found
+                    msg["found"] = True
+            elif cands and cands[0].score >= 0.7 and not self.has_ayah(cands[0]):
+                place = None  # said before any surah: tells nothing about the place
+                msg["special"] = "basmala"
+            elif place is not None and (place.score < 0.45 or len(q) < 12):
+                place = None  # a short piece that fits this badly is noise (humming, a cough), not recitation
+        if place is None:
+            if msg.get("special") != "basmala" or self.pos is None:
+                self.recent = (self.recent + [q])[-2:]
+            return None
+        self.recent = []
+        w0, w1 = place.w0, place.w1
+        if self.guessed is not None and msg["t0"] >= self.guessed_at - 0.5:
+            # the marker jumped ahead as this phrase started: did the reciter go back instead? (The phrase before the
+            # pause is often placed only just after the jump: it does not count.)
+            self.back.append(w0 < self.guessed)
+            self.guessed = None
+        # When each word was said, spread over the phrase by its sounds (only shown, never judged).
+        first = self.s.word_start[w0]
+        total = self.s.after(w1) - first
+        t0, t1 = msg["t0"], msg["t1"]
+
+        def at(k):
+            return js_round3(t0 + (t1 - t0) * (k - first) / total)
+
+        msg["words"] = [{"w": w, "v": "ok", "t0": at(self.s.word_start[w]), "t1": at(self.s.after(w))}
+                        for w in range(w0, w1 + 1)]
+        msg.update(w0=w0, w1=w1, score=place.score, extras=[])
+        self.pos = self.s.after(w1)
+        self.last_word = w1
+        self.home = self.sura[w1]
+        self.settled = True
+        if self.shown is None or self.shown < w1 or self.shown > w1 + 40:
+            self.shown = w1
+        return place
+
+    def has_ayah(self, p):
+        return any(not self.s.is_basmala[w] for w in range(p.w0, p.w1 + 1))

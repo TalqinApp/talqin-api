@@ -14,8 +14,6 @@ import hashlib
 import json
 from pathlib import Path
 
-from .checker import HARAKA, LETTER, LONG, SHADDA, SUKUN
-
 MODEL, TOKENS = "model.int8.onnx", "tokens.txt"
 BLANK = "<blk>"
 
@@ -64,6 +62,7 @@ def load(riwayah, vocab):
 
 def sounds(quran, locator, istiadha):
     """The Quran as the device searches it: the server's own sound stream, word by word, as characters (/api/sounds)."""
+    from .checker import HARAKA, LETTER, LONG, SHADDA, SUKUN  # here: talqin.core loads stream.py without the checker
     data = {"chars": quran.char, "words": [quran.encode(ts) for ts in quran.toks], "spans": locator.spans,
             "basmala": [w for w, a in enumerate(quran.ayah) if a == 0], "istiadha": istiadha,
             "arabic": {"letters": LETTER, "haraka": HARAKA, "long": LONG, "shadda": SHADDA, "sukun": SUKUN}}

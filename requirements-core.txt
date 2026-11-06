@@ -1,0 +1,6 @@
+# The production API (talqin.core): no big model, no PyTorch.  pip install -r requirements-core.txt
+fastapi
+uvicorn[standard]
+numpy
+edlib
+sherpa-onnx==2.0.1

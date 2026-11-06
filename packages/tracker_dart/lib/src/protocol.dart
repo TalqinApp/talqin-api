@@ -353,6 +353,7 @@ class RiwayahInfo {
   final String modelName; // the judging model
   final String modelDevice;
   final bool modelInt8;
+  final bool mistakes; // the server can check mistakes (false: its judging model is not there yet)
   final StreamInfo? stream; // null: the server follows the reciter itself
 
   const RiwayahInfo(
@@ -362,6 +363,7 @@ class RiwayahInfo {
       required this.modelName,
       required this.modelDevice,
       required this.modelInt8,
+      this.mistakes = true,
       required this.stream});
 
   factory RiwayahInfo.fromJson(Map<String, dynamic> j) {
@@ -373,6 +375,7 @@ class RiwayahInfo {
       modelName: m['name'] as String,
       modelDevice: m['device'] as String,
       modelInt8: m['int8'] as bool,
+      mistakes: j['mistakes'] as bool? ?? true, // older servers always could
       stream: j['stream'] == null ? null : StreamInfo.fromJson(j['stream'] as Map<String, dynamic>),
     );
   }
@@ -382,6 +385,7 @@ class RiwayahInfo {
         'name': name,
         'short': short,
         'model': {'name': modelName, 'device': modelDevice, 'int8': modelInt8},
+        'mistakes': mistakes,
         'stream': stream?.toJson(),
       };
 }

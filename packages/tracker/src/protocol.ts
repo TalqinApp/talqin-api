@@ -84,6 +84,7 @@ export interface RiwayahInfo {
   name: string // in Arabic
   short: string // in Arabic, for a header
   model: { name: string; device: string; int8: boolean } // the judging model
+  mistakes?: boolean // the server can check mistakes (false: its judging model is not there yet; missing: it can)
   stream: StreamInfo | null // null: the server follows the reciter itself
 }
 

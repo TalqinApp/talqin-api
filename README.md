@@ -12,6 +12,16 @@ Talqin is three repos:
 - **talqin-web**: the web page; it calls this API.
 - **talqin-mobile**: the phone app.
 
+## Two servers
+
+- **The production API** (`talqin/core`, at `core.talqin.app`, on a CPU server): the Quran's text and sounds, the
+  streaming model's files, and recitations followed with the small model for the phones that cannot run it. No big
+  model and no PyTorch (`requirements-core.txt`); it runs in Docker (`deploy/README.md`). Its tracker,
+  `talqin/core/tracker.py`, is the Python copy of the devices' tracker (`packages/tracker`), checked step by step
+  against it (`python -m talqin.core.test_trace`).
+- **The judging server** (`talqin/api`, what `./run.sh` starts, on a GPU): the big model, which checks mistakes. The
+  production server will hand it the phrases to judge, once it is hosted.
+
 ## What it does
 
 - Check a recitation from memory: every word gets a verdict (correct, tashkeel mistake, letter mistake, missing, unsure), and extra words are marked. A marked word comes with every correct way of saying it.

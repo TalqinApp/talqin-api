@@ -1,0 +1,6 @@
+# What the production image needs: the code, the core's data, and its requirements (deploy/Dockerfile)
+*
+!talqin
+!data/*/core
+!requirements-core.txt
+**/__pycache__
