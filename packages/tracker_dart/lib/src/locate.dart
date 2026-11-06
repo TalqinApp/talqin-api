@@ -84,13 +84,18 @@ class Locator {
     return Place(score: round3(1 - best!.$1 / q.length), w0: best.$3, w1: best.$4);
   }
 
-  /// The k best places in the whole Quran, best first, without overlaps.
-  List<Place> candidates(Uint8List q, [int k = 5]) {
+  /// The k best places in the whole Quran (only in surah [only], or in all but surah [skip], when given), best first,
+  /// without overlaps.
+  List<Place> candidates(Uint8List q, {int k = 5, int? only, int? skip}) {
     final query = Query(q);
     final stream = s.stream;
+    final spans = [
+      for (var i = 0; i < s.spans.length; i++)
+        if ((only == null || i + 1 == only) && i + 1 != skip) s.spans[i]
+    ];
     // Every surah's best places, as locate.py, which keeps up to 6 of each and then the 4k best of all, by edit
     // distance, start and end. Starts are found only where they can matter (they cost a small alignment each).
-    final bySpan = [for (final (lo, hi) in s.spans) (lo, hwEnds(query, stream, lo, hi))];
+    final bySpan = [for (final (lo, hi) in spans) (lo, hwEnds(query, stream, lo, hi))];
     final levels = [for (final (_, (d, ends)) in bySpan) (d, math.min(6, ends.length))]
       ..sort((x, y) => x.$1 - y.$1);
     var need = 4 * k;

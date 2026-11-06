@@ -29,16 +29,33 @@ void main(List<String> args) {
       if (l.trim().isNotEmpty) jsonDecode(l) as Map<String, dynamic>
   ];
 
-  /// As session.find: a clear place from the whole Quran, else with the previous unplaced pieces before it.
-  Place? find(Uint8List q, [List<Uint8List> recent = const []]) {
-    final cands = loc.candidates(q);
+  /// As session.find: a clear place from the whole Quran (only in surah [only], or in all but surah [skip]), else with
+  /// the previous unplaced pieces before it.
+  Place? find(Uint8List q, [List<Uint8List> recent = const [], int? only, int? skip]) {
+    final cands = loc.candidates(q, only: only, skip: skip);
     if (loc.clear(cands, q.length)) return cands[0];
     if (recent.isNotEmpty) {
       final ctx = _concat([...recent, q]);
-      final wide = loc.candidates(ctx);
+      final wide = loc.candidates(ctx, only: only, skip: skip);
       if (loc.clear(wide, ctx.length)) return loc.follow(q, sounds.wordStart[wide[0].w0]);
     }
     return null;
+  }
+
+  /// The surah word w is in (its sounds are in that surah's stretch of the stream).
+  int suraOf(int w) {
+    final p = sounds.wordStart[w];
+    for (var i = 0; i < sounds.spans.length; i++) {
+      if (sounds.spans[i].$1 <= p && p < sounds.spans[i].$2) return i + 1;
+    }
+    return 0;
+  }
+
+  bool hasAyah(Place p) {
+    for (var w = p.w0; w <= p.w1; w++) {
+      if (sounds.isBasmala[w] == 0) return true;
+    }
+    return false;
   }
 
   final groups = <String, List<Map<String, dynamic>>>{};
@@ -53,6 +70,8 @@ void main(List<String> args) {
     stableSort<Map<String, dynamic>>(group, (a, b) => ((a['start'] as num) - (b['start'] as num)).sign.toInt());
     int? pos;
     var recent = <Uint8List>[];
+    int? home;
+    var settled = false;
     for (final c in group) {
       final t0 = c['t0'] as int?, t1 = c['t1'] as int?;
       if (t0 == null || t1 == null) {
@@ -80,11 +99,18 @@ void main(List<String> args) {
         add('marker_tried');
         add('marker_right', m != null && (m.w1 - t1).abs() <= 1);
       }
-      // follow: the whole clip from where the last one ended (whole-Quran search while unknown or lost)
+      // follow: the whole clip from where the last one ended; unknown or lost: the rest of the surah being recited,
+      // then the rest of the Quran (a place in another surah is offered, not taken, once one was placed)
       Place? place = pos != null ? loc.follow(q, pos) : null;
       if (place == null || place.score < 0.6) {
-        final found = find(q, recent);
-        if (found != null) {
+        var found = home != null ? find(q, recent, home) : null;
+        if (found != null && !hasAyah(found)) found = null; // a basmala: tells nothing about the place
+        found ??= find(q, recent, null, home);
+        if (found != null && settled && suraOf(found.w0) != home) {
+          out['elsewhere'] = [found.w0, found.w1]; // another surah: offered, not taken
+          add('follow_elsewhere');
+          place = null;
+        } else if (found != null) {
           place = found;
         } else if (place != null && (place.score < 0.45 || q.length < 12)) {
           place = null;
@@ -102,13 +128,15 @@ void main(List<String> args) {
       add('follow_end_right', (place.w1 - t1).abs() <= 1);
       add('follow_exact', place.w0 == t0 && place.w1 == t1);
       pos = sounds.after(place.w1);
+      home = suraOf(place.w1);
+      settled = true;
     }
   }
   final c = (n['clips'] ?? 0) < 1 ? 1 : n['clips']!;
   String pct(String k, [int? of]) => '${(100 * (n[k] ?? 0) / (of ?? c)).toStringAsFixed(2)}%';
   final tried = (n['marker_tried'] ?? 0) < 1 ? 1 : n['marker_tried']!;
   print('${n['clips']} clips in ${(watch.elapsedMilliseconds / 1000).toStringAsFixed(0)} s: '
-      'follow end right ${pct('follow_end_right')}, exact ${pct('follow_exact')}, unplaced ${pct('follow_unplaced')} | '
+      'follow end right ${pct('follow_end_right')}, exact ${pct('follow_exact')}, unplaced ${pct('follow_unplaced')} (offered in another surah ${pct('follow_elsewhere')}) | '
       'marker ${pct('marker_right', tried)} | find right ${pct('find_right')}, '
       'not sure ${(100 * (c - (n['find_clear'] ?? 0)) / c).toStringAsFixed(2)}%, '
       'wrong ${(100 * ((n['find_clear'] ?? 0) - (n['find_right'] ?? 0)) / c).toStringAsFixed(2)}%');

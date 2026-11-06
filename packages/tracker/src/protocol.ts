@@ -47,6 +47,7 @@ export interface Piece {
   extras?: Extra[]
   skipped?: number[]
   candidates?: Candidate[]
+  elsewhere?: Candidate // heard in another surah than the reciter's: offered, not taken (the page asks)
 }
 
 /** While the reciter speaks: where they are now, the words just said, or the likely places while still unknown. */

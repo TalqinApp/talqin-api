@@ -5,7 +5,7 @@
 //   sounds.json: what /v1/riwayat/{id}/sounds sends; clips.jsonl: {id, reciter, sura, start, t0, t1, pred} per clip, t0/t1 the
 //   true first and last word (null when the clip's words are not in the index), pred the sounds heard.
 import { readFileSync, writeFileSync } from 'fs'
-import { Locator, type Place } from '../src/locate'
+import { Locator, type Place, type Scope } from '../src/locate'
 import { Sounds } from '../src/sounds'
 
 const TAIL = 20 // sounds the marker check hears: about 2 s of recitation
@@ -26,16 +26,24 @@ const concat = (parts: Uint8Array[]) => {
   return out
 }
 
-/** As session.find: a clear place from the whole Quran, else with the previous unplaced pieces before it. */
-function find(q: Uint8Array, recent: Uint8Array[] = []): Place | null {
-  const cands = loc.candidates(q)
+/** As session.find: a clear place from the whole Quran (or in the scope's surahs), else with the previous unplaced
+ * pieces before it. */
+function find(q: Uint8Array, recent: Uint8Array[] = [], scope: Scope = {}): Place | null {
+  const cands = loc.candidates(q, 5, scope)
   if (loc.clear(cands, q.length)) return cands[0]
   if (recent.length) {
     const ctx = concat([...recent, q])
-    const wide = loc.candidates(ctx)
+    const wide = loc.candidates(ctx, 5, scope)
     if (loc.clear(wide, ctx.length)) return loc.follow(q, sounds.wordStart[wide[0].w0])
   }
   return null
+}
+
+/** The surah word w is in (its sounds are in that surah's stretch of the stream). */
+const suraOf = (w: number) => sounds.spans.findIndex(([lo, hi]) => lo <= sounds.wordStart[w] && sounds.wordStart[w] < hi) + 1
+const hasAyah = (p: Place) => {
+  for (let w = p.w0; w <= p.w1; w++) if (!sounds.isBasmala[w]) return true
+  return false
 }
 
 const groups = new Map<string, Clip[]>()
@@ -51,6 +59,8 @@ for (const group of groups.values()) {
   group.sort((a, b) => a.start - b.start)
   let pos: number | null = null
   let recent: Uint8Array[] = []
+  let home: number | null = null
+  let settled = false
   for (const c of group) {
     if (c.t0 == null || c.t1 == null) {
       add('no_ref')
@@ -77,11 +87,18 @@ for (const group of groups.values()) {
       add('marker_tried')
       add('marker_right', m !== null && Math.abs(m.w1 - c.t1) <= 1)
     }
-    // follow: the whole clip from where the last one ended (whole-Quran search while unknown or lost)
+    // follow: the whole clip from where the last one ended; unknown or lost: the rest of the surah being recited,
+    // then the rest of the Quran (a place in another surah is offered, not taken, once one was placed)
     let place: Place | null = pos !== null ? loc.follow(q, pos) : null
     if (place === null || place.score < 0.6) {
-      const found = find(q, recent)
-      if (found !== null) place = found
+      let found = home !== null ? find(q, recent, { only: home }) : null
+      if (found !== null && !hasAyah(found)) found = null // a basmala: tells nothing about the place
+      if (found === null) found = find(q, recent, home !== null ? { skip: home } : {})
+      if (found !== null && settled && suraOf(found.w0) !== home) {
+        out.elsewhere = [found.w0, found.w1] // another surah: offered, not taken
+        add('follow_elsewhere')
+        place = null
+      } else if (found !== null) place = found
       else if (place !== null && (place.score < 0.45 || q.length < 12)) place = null
     }
     out.place = place && [place.w0, place.w1]
@@ -95,12 +112,14 @@ for (const group of groups.values()) {
     add('follow_end_right', Math.abs(place.w1 - c.t1) <= 1)
     add('follow_exact', place.w0 === c.t0 && place.w1 === c.t1)
     pos = sounds.after(place.w1)
+    home = suraOf(place.w1)
+    settled = true
   }
 }
 const c = Math.max(n.clips ?? 0, 1)
 const pct = (k: string, of = c) => `${((100 * (n[k] ?? 0)) / of).toFixed(2)}%`
 console.log(`${n.clips} clips in ${((performance.now() - t) / 1000).toFixed(0)} s: follow end right ${pct('follow_end_right')}, ` +
-  `exact ${pct('follow_exact')}, unplaced ${pct('follow_unplaced')} | marker ${pct('marker_right', Math.max(n.marker_tried ?? 0, 1))} | ` +
+  `exact ${pct('follow_exact')}, unplaced ${pct('follow_unplaced')} (offered in another surah ${pct('follow_elsewhere')}) | marker ${pct('marker_right', Math.max(n.marker_tried ?? 0, 1))} | ` +
   `find right ${pct('find_right')}, not sure ${((100 * (c - (n.find_clear ?? 0))) / c).toFixed(2)}%, ` +
   `wrong ${((100 * ((n.find_clear ?? 0) - (n.find_right ?? 0))) / c).toFixed(2)}%`)
 writeFileSync(outPath, results.map((r) => JSON.stringify(r)).join('\n') + '\n')

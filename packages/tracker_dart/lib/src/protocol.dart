@@ -205,6 +205,7 @@ class Piece extends Message {
   List<Extra>? extras;
   List<int>? skipped;
   List<Candidate>? candidates;
+  Candidate? elsewhere; // heard in another surah than the reciter's: offered, not taken (the app asks)
 
   Piece({
     required this.t0,
@@ -219,6 +220,7 @@ class Piece extends Message {
     this.extras,
     this.skipped,
     this.candidates,
+    this.elsewhere,
   });
 
   factory Piece.fromJson(Map<String, dynamic> j) => Piece(
@@ -240,6 +242,7 @@ class Piece extends Message {
         candidates: j['candidates'] == null
             ? null
             : [for (final c in j['candidates'] as List) Candidate.fromJson(c as Map<String, dynamic>)],
+        elsewhere: j['elsewhere'] == null ? null : Candidate.fromJson(j['elsewhere'] as Map<String, dynamic>),
       );
 
   @override
@@ -257,6 +260,7 @@ class Piece extends Message {
         if (extras != null) 'extras': [for (final x in extras!) x.toJson()],
         if (skipped != null) 'skipped': skipped,
         if (candidates != null) 'candidates': [for (final c in candidates!) c.toJson()],
+        if (elsewhere != null) 'elsewhere': elsewhere!.toJson(),
       };
 }
 

@@ -4,7 +4,7 @@
 // Plain logic, no browser: the worker runs it live, test/replay_live.ts on recordings.
 import { hw, Query } from './edlib'
 import type { Token } from './hearing'
-import { Locator, type Place } from './locate'
+import { Locator, type Place, type Scope } from './locate'
 import type { Sounds } from './sounds'
 
 const SR = 16000
@@ -42,6 +42,7 @@ export type Out =
       type: 'piece'; t0: number; t1: number; heard: string; special?: 'istiadha' | 'basmala'; found?: boolean
       w0?: number; w1?: number; score?: number; words?: { w: number; v: 'ok'; t0: number; t1: number }[]; extras?: []
       candidates?: CandidateOut[]
+      elsewhere?: CandidateOut // heard in another surah than the reciter's: offered, not taken (the page asks)
     }
   | { type: 'place'; t: number; w0: number; w1: number; found?: boolean } // for the server: where the device heard the reciter
 
@@ -123,6 +124,8 @@ export class Tracker {
   private guessedAt = -Infinity // ...for the voice that came back at this second
   private back: boolean[] = [] // did the reciter go back after each guess?
   private recent: Uint8Array[] = [] // sounds of the last unplaced phrases, searched together with the next one
+  private home: number | null = null // the reciter's surah: searched first when the place is lost
+  private settled = false // a phrase was placed (or the place picked): another surah is only offered from now on
   private piece: Token[] = [] // the phrase being said
   private pieceT0 = 0
   private loud = new Loudness()
@@ -149,6 +152,7 @@ export class Tracker {
     this.guessedAt = -Infinity
     this.back = []
     this.at(word)
+    this.settled = false // each recitation's first phrase may be anywhere in the Quran
   }
 
   /** The reciter is about to say word w (picked on the page, or found). */
@@ -158,6 +162,8 @@ export class Tracker {
     this.lastWord = this.shown = w !== null ? w - 1 : null
     this.recent = []
     this.guessed = null
+    this.home = w !== null ? this.sura[w] : null
+    this.settled = w !== null
   }
 
   /** New audio, and the sounds the model wrote meanwhile; `heardS`: seconds of audio given to the model so far.
@@ -272,13 +278,13 @@ export class Tracker {
     return [{ type: 'interim', candidates: cands.map((c) => this.candidate(c)) }]
   }
 
-  /** session.find: a clear place in the whole Quran, else with the phrases just before it. */
-  private find(q: Uint8Array): [Place | null, Place[]] {
-    const cands = this.loc.candidates(q)
+  /** session.find: a clear place in the whole Quran (or in the scope's surahs), else with the phrases just before it. */
+  private find(q: Uint8Array, scope: Scope = {}): [Place | null, Place[]] {
+    const cands = this.loc.candidates(q, 5, scope)
     if (this.loc.clear(cands, q.length)) return [cands[0], cands]
     if (this.recent.length) {
       const ctx = join([...this.recent, q])
-      const wide = this.loc.candidates(ctx)
+      const wide = this.loc.candidates(ctx, 5, scope)
       if (this.loc.clear(wide, ctx.length)) return [this.loc.follow(q, this.s.wordStart[wide[0].w0]), wide]
     }
     return [null, cands]
@@ -329,12 +335,24 @@ export class Tracker {
     if ((place === null || place.score < 0.6) && !this.opts.find) {
       if (place !== null && (place.score < 0.45 || q.length < 12)) place = null // the page will give the place
     } else if (place === null || place.score < 0.6) {
-      // unknown or lost: search the whole Quran
-      const [found, cands] = this.find(q)
+      // unknown or lost: the rest of the reciter's surah, then the rest of the Quran
+      const home = this.home
+      let [found, cands]: [Place | null, Place[]] = home !== null ? this.find(q, { only: home }) : [null, []]
+      if (found && !this.hasAyah(found)) found = null // a basmala: tells nothing about the place
+      if (found === null) {
+        const [far, others] = this.find(q, home !== null ? { skip: home } : {})
+        found = far
+        cands = [...cands, ...others].sort((x, y) => y.score - x.score).slice(0, 5)
+      }
       msg.candidates = cands.map((c) => this.candidate(c))
       if (found && (place === null || found.score >= place.score + 0.15)) {
-        place = found
-        msg.found = true
+        if (this.settled && this.sura[found.w0] !== home) {
+          msg.elsewhere = this.candidate(found) // another surah: the reader is asked before going there
+          place = null
+        } else {
+          place = found
+          msg.found = true
+        }
       } else if (cands.length && cands[0].score >= 0.7 && !this.hasAyah(cands[0])) {
         place = null // said before any surah: tells nothing about the place
         msg.special = 'basmala'
@@ -363,6 +381,8 @@ export class Tracker {
     Object.assign(msg, { w0, w1, score: place.score, extras: [] })
     this.pos = this.s.after(w1)
     this.lastWord = w1
+    this.home = this.sura[w1]
+    this.settled = true
     if (this.shown === null || this.shown < w1 || this.shown > w1 + 40) this.shown = w1
     return place
   }

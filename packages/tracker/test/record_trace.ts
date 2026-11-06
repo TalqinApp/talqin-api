@@ -5,7 +5,8 @@
 // Run from packages/tracker/:  npm run test:trace -- <sherpa-onnx runtime dir> <model dir> <bundle dir> <trace.jsonl>
 //   (runtime and model as for test:live; bundle: sounds.json, words.json, recordings.json ([{name, first}]) and
 //   <name>.f32 for each). Each recording is followed three ways: alone with the place unknown, alone from its first
-//   word, and as when reciting from memory (the server judging).
+//   word, and as when reciting from memory (the server judging). After each piece of audio the trace also keeps where
+//   the page's marker is (steady.ts, fed the tracker's messages as the page feeds them) and the words said it shows.
 import { readFileSync, writeFileSync } from 'fs'
 import { createRequire } from 'module'
 import { join } from 'path'
@@ -13,7 +14,8 @@ import vm from 'vm'
 import { Hearing, recognizer, type Runtime } from '../src/hearing'
 import { Locator } from '../src/locate'
 import { Sounds } from '../src/sounds'
-import { ALONE, Tracker, type TrackOptions } from '../src/tracker'
+import { Steady, type Marker, type MarkerMessage } from '../src/steady'
+import { ALONE, Tracker, type Out, type TrackOptions } from '../src/tracker'
 
 const [rtDir, modelDir, bundle, outPath] = process.argv.slice(2)
 
@@ -54,6 +56,19 @@ for (const r of recordings) {
     hearing.begin()
     tracker.start(word, opts)
     lines.push(JSON.stringify({ rec: r.name, how, word, opts }))
+    // the page's marker, as it starts a recitation from word (or with the place unknown)
+    const steady = new Steady()
+    let marker: Marker = { current: word !== null ? word - 1 : null, next: null, before: true }
+    const show = (msgs: (Out | { type: 'done' })[]) => {
+      const said: [number, number][] = []
+      for (const m of msgs) {
+        if (m.type === 'place') continue
+        const [to, s] = steady.take(m as MarkerMessage, marker)
+        marker = to
+        said.push(...s)
+      }
+      return { marker: [marker.current, marker.next, marker.before], ...(said.length ? { said } : {}) }
+    }
     let outs = 0
     for (let k = 0; k < audio.length; k += 1600) {
       const pcm = audio.slice(k, k + 1600)
@@ -63,12 +78,14 @@ for (const r of recordings) {
       const can = tracker.canRestart()
       if (can && hearing.segmentTokens) hearing.restart()
       outs += out.length
-      lines.push(JSON.stringify({ k, tokens: tokens.map((t) => [t.code, t.t]), heardS, out, can }))
+      lines.push(JSON.stringify({ k, tokens: tokens.map((t) => [t.code, t.t]), heardS, out, can, ...show(out) }))
     }
     const tokens = hearing.flush()
     const heardS = hearing.fedS + 0.5
-    lines.push(JSON.stringify({ k: 'flush', tokens: tokens.map((t) => [t.code, t.t]), heardS, out: tracker.update(new Float32Array(0), tokens, heardS) }))
-    lines.push(JSON.stringify({ k: 'stop', out: tracker.stop() }))
+    const flushed = tracker.update(new Float32Array(0), tokens, heardS)
+    lines.push(JSON.stringify({ k: 'flush', tokens: tokens.map((t) => [t.code, t.t]), heardS, out: flushed, ...show(flushed) }))
+    const stopped = tracker.stop()
+    lines.push(JSON.stringify({ k: 'stop', out: stopped, ...show([...stopped, { type: 'done' }]) }))
     console.log(`${r.name} ${how}: ${outs} messages`)
   }
 }

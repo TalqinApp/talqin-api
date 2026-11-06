@@ -1,0 +1,158 @@
+// The marker held steady (the same in packages/tracker/src/steady.ts, for the web page). The tracker (on the device or
+// on the server) says several times a second where the reciter is, and is not always right at first: alike ayahs
+// start the same, and the end of a word is sometimes heard again. Shown as it comes, the marker jumps to the alike
+// place and back, and the page with it. So the marker steps on at once, but goes back or jumps only when the tracker
+// says so twice, and far ahead only once the next phrase reads on from there. On 8 recorded recitations it went back
+// 321 times; now 25, each where the reciter went back to repeat (where the words said are known).
+import 'dart:math' as math;
+
+import 'protocol.dart';
+
+/// Where the marker is: the last word heard ([current]), a guess at the word being started as the voice comes back
+/// ([next]), and whether the reciter is about to say current + 1 ([before]: at the start, after a tap).
+class Marker {
+  final int? current;
+  final int? next;
+  final bool before;
+  const Marker(this.current, this.next, {this.before = false});
+
+  /// The word it is on without the guess: the last word heard, or the next one before any.
+  int? get last => current == null ? null : (before ? current! + 1 : current);
+
+  /// The word it is on (following).
+  int? get on => next ?? last;
+
+  @override
+  bool operator ==(Object other) =>
+      other is Marker && other.current == current && other.next == next && other.before == before;
+  @override
+  int get hashCode => Object.hash(current, next, before);
+}
+
+/// Where the marker goes, from what the tracker says. A word here is the one the marker is on: the last word said,
+/// or the next one when the reciter is about to say it (at the start, after a tap, after a guess).
+class Steady {
+  static const _on = 4; // a step on of up to this many words is shown at once
+  static const _back = 2; // a step back of up to this many words is not shown
+  static const _near = 2; // a second update agrees with the first when this close to it, or a few words on
+  static const _far = 12; // this far past the furthest word reached: a jump that also needs the next phrase
+  static const _past = 30; // a phrase placed while the marker is up to this far past its end leaves the marker there
+
+  int? _top; // the furthest word the marker reached
+  _Jump? _jump; // a move the tracker said once
+  int _phrases = 0; // phrases ended so far
+
+  /// A new recitation, or the reciter tapped a word.
+  void reset() {
+    _top = null;
+    _jump = null;
+    _phrases = 0;
+  }
+
+  /// The marker moved to word w (here, or from outside: the server's phrase far from the device's marker).
+  void moved(int w) {
+    _jump = null;
+    _top = math.max(_top ?? w, w);
+  }
+
+  /// A phrase ended without moving the marker.
+  void ended() => _phrases++;
+
+  /// What [msg], from the tracker following the reciter, does to marker [m]: the marker after it (the same one when
+  /// it stays), and the words said that can be shown now.
+  (Marker, List<(int, int)>) take(Message msg, Marker m) {
+    switch (msg) {
+      case Interim(word: final word?):
+        final (to, said) = _live(m.on, word, msg.said, found: msg.found == true);
+        return (to != null ? Marker(to, null) : m, said);
+      case Interim(next: final next?):
+        // a guess as the voice comes back: shown only when it is the word after the marker (from further away it
+        // comes from a place the marker did not take)
+        final last = m.last;
+        final shown = last != null && next - last > 0 && next - last <= 2;
+        return (shown ? Marker(m.current, next, before: m.before) : m, const []);
+      case Piece(w1: final w1?) when msg.w0 != null && msg.words != null:
+        final to = _placed(m.on, w1, found: msg.found == true);
+        return (to != null ? Marker(to, null) : m, const []);
+      case Piece():
+        ended();
+        return (m, const []);
+      case Done():
+        return (m.next != null ? Marker(m.current, null, before: m.before) : m, const []);
+      default:
+        return (m, const []);
+    }
+  }
+
+  /// The tracker heard the reciter up to [word], with the marker on word [at]; [said] is the words just said, null
+  /// when the tracker is not sure of the place. Returns the word the marker goes to (null: it stays), and the words
+  /// said that can be shown now.
+  (int?, List<(int, int)>) _live(int? at, int word, (int, int)? said, {bool found = false}) {
+    final now = [if (said != null) said];
+    if (at == null || found) {
+      moved(word);
+      return (word, now);
+    }
+    final d = word - at;
+    if (d == 0 || (d > 0 && d <= _on)) {
+      moved(word);
+      return (word, now);
+    }
+    if (d < 0 && d >= -_back) {
+      _jump = null;
+      return (null, now);
+    }
+    if (said == null) return (null, const []);
+    final j = _jump;
+    if (j != null && _agrees(word)) {
+      j.w = word;
+      j.n++;
+      j.said.add(said);
+      if (j.n >= 2 && (!j.far || _phrases > j.since)) {
+        moved(word);
+        return (word, j.said);
+      }
+      return (null, const []);
+    }
+    _jump = _Jump(word, said: [said], far: _isFar(at, word), since: _phrases);
+    return (null, const []);
+  }
+
+  /// A phrase ended, placed up to word [w1], with the marker on word [at]. Returns the word the marker goes to (null:
+  /// it stays). The phrase is placed after the voice comes back, a long one later still: a marker already a little
+  /// past its end stays there.
+  int? _placed(int? at, int w1, {bool found = false}) {
+    ended();
+    if (at == null || found || at == w1) {
+      moved(w1);
+      return w1;
+    }
+    if (at - w1 > 0 && at - w1 <= _past) {
+      _jump = null;
+      return null;
+    }
+    if (_isFar(at, w1)) {
+      _jump = _Jump(w1, said: [], far: true, since: _phrases - 1); // the next phrase must read on from it
+      return null;
+    }
+    moved(w1);
+    return w1;
+  }
+
+  bool _isFar(int at, int w) => w - math.max(at, _top ?? at) > _far;
+
+  bool _agrees(int w) {
+    final j = _jump;
+    return j != null && w - j.w >= -_near && w - j.w <= _on;
+  }
+}
+
+class _Jump {
+  int w; // where the marker would go
+  int n = 1; // updates that said so
+  final List<(int, int)> said; // their words said, shown once the marker goes there
+  final bool far;
+  final int since; // phrases ended when it was first said
+
+  _Jump(this.w, {required this.said, required this.far, required this.since});
+}

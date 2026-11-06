@@ -10,7 +10,9 @@ a change here goes there too (and into the Python), and the tests below show the
 - `sounds.ts`: the Quran as sounds, as the server sends it (`GET /v1/riwayat/{id}/sounds`).
 - `hearing.ts`: the streaming model through sherpa-onnx's recognizer API: audio in, sounds with their times out.
 - `tracker.ts`: the server's live rules (`talqin/session.py`): the marker, the words just said, finding the ayah, the
-  jump to the next word after a pause, phrases cut at pauses.
+  jump to the next word after a pause, phrases cut at pauses, a phrase from another surah offered (`elsewhere`).
+- `steady.ts`: where the page's marker goes from the tracker's messages (it waits before going back or jumping);
+  the same as `../tracker_dart/lib/src/steady.dart`, used by talqin-web (talqin-mobile uses the Dart one).
 - `protocol.ts`: the API's messages and answers (`docs/protocol.md`).
 
 It is TypeScript source, no build step: Vite (the web page) compiles it.
@@ -42,6 +44,6 @@ From this folder, after `npm install --no-bin-links` (the Python side from the r
 - `npm run test:live -- <talqin-web>/public/sherpa-onnx <streaming model folder> <bundle>`: the real WebAssembly model
   and the tracker on whole recordings, as a phone would run them (see the top of `test/replay_live.ts`).
 - `npm run test:trace -- <runtime dir> <model dir> <bundle> trace.jsonl`: what this tracker did on whole recordings,
-  step by step, for `../tracker_dart/test/replay_trace.dart` to check the Dart copy against (see the top of
-  `test/record_trace.ts`).
+  step by step, and where the page's marker was, for `../tracker_dart/test/replay_trace.dart` to check the Dart copy
+  against (see the top of `test/record_trace.ts`).
 - `npm run typecheck`.

@@ -28,6 +28,12 @@ export function round3(x: number): number {
 type Loc = [number, number]
 const before = (a: Loc, b: Loc) => a[0] - b[0] || a[1] - b[1]
 
+/** Where to search, by surah number: only one surah, or all but one. */
+export interface Scope {
+  only?: number
+  skip?: number
+}
+
 export class Locator {
   constructor(readonly s: Sounds) {}
 
@@ -57,10 +63,12 @@ export class Locator {
     return { score: round3(1 - best![0] / q.length), w0: best![2], w1: best![3], maybe: [] }
   }
 
-  /** The k best places in the whole Quran, best first, without overlaps. */
-  candidates(q: Uint8Array, k = 5): Place[] {
+  /** The k best places in the whole Quran (only in surah `only`, or in all but surah `skip`, when given), best first,
+   * without overlaps. */
+  candidates(q: Uint8Array, k = 5, { only, skip }: Scope = {}): Place[] {
     const Q = new Query(q)
-    const { stream, spans } = this.s
+    const { stream } = this.s
+    const spans = this.s.spans.filter((_, i) => (only === undefined || i + 1 === only) && i + 1 !== skip)
     // Every surah's best places, as locate.py, which keeps up to 6 of each and then the 4k best of all, by edit
     // distance, start and end. Starts are found only where they can matter (they cost a small alignment each).
     const bySpan = spans.map(([lo, hi]) => ({ lo, hi, ends: hwEnds(Q, stream, lo, hi) }))

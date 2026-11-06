@@ -51,10 +51,13 @@ class Locator:
                     best = (d, s, x0, x1)
         return Place(round(1 - best[0] / len(q), 3), best[2], best[3])
 
-    def candidates(self, q, k=5):
-        """The k best places in the whole Quran, best first, without overlaps."""
+    def candidates(self, q, k=5, only=None, skip=None):
+        """The k best places in the whole Quran (only in surah `only`, or in all but surah `skip`, when given), best
+        first, without overlaps."""
         found = []
-        for lo, hi in self.spans:
+        for s, (lo, hi) in enumerate(self.spans, 1):
+            if (only is not None and s != only) or s == skip:
+                continue
             d, locs = self._hw(q, lo, hi)
             found += [(d, a, b) for a, b in locs[:6]]
         out = []

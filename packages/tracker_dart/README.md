@@ -9,7 +9,10 @@ case by case and clip by clip (below). Plain Dart, no Flutter: its tests run wit
 - `lib/src/sounds.dart`: the Quran as sounds, as the server sends it (`GET /v1/riwayat/{id}/sounds`).
 - `lib/src/hearing.dart`: the streaming model through a recognizer the app gives (sherpa-onnx's, in talqin-mobile).
 - `lib/src/tracker.dart`: the server's live rules (`talqin/session.py`): the marker, the words just said, finding the
-  ayah, the jump to the next word after a pause, phrases cut at pauses.
+  ayah, the jump to the next word after a pause, phrases cut at pauses, a phrase from another surah offered
+  (`elsewhere`).
+- `lib/src/steady.dart`: where the app's marker goes from the tracker's messages (it waits before going back or
+  jumping), the same as `../tracker/src/steady.ts`.
 - `lib/src/protocol.dart`: the API's messages and answers (`docs/protocol.md`).
 
 Native only (phones, computers): it uses Dart's 64-bit integers.
@@ -24,6 +27,7 @@ this folder, after `dart pub get` once:
 - `dart run test/replay_follow.dart sounds.json clips.jsonl out.jsonl`: the search on recorded hearing, clip by clip.
   The training repo's `scripts/asr/test_following_device.py` prepares the files and compares Python, TypeScript and
   Dart: 0 clips decided differently.
-- `dart run test/replay_trace.dart <bundle> trace.jsonl`: the live rules step by step against the TypeScript tracker
-  on whole recordings (the trace from `npm run test:trace` in `../tracker`): "all the same as the TypeScript tracker".
+- `dart run test/replay_trace.dart <bundle> trace.jsonl`: the live rules and the marker step by step against the
+  TypeScript copy on whole recordings (the trace from `npm run test:trace` in `../tracker`): "all the same as the
+  TypeScript tracker (messages and marker)".
 - `dart analyze`.

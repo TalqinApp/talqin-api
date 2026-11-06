@@ -79,6 +79,7 @@ class Session:
         self.heard_s, self.next_interim = 0.0, self.every
         self.piece_t0, self.back = None, []  # following: start of the piece being heard; went back after each guess?
         self.at(msg.get("word"))
+        self.settled = False  # each recitation's first phrase may be anywhere in the Quran
 
     def at(self, w):
         """The reciter is about to say word w (None: the place is unknown)."""
@@ -86,6 +87,8 @@ class Session:
         self.last_word = w - 1 if w is not None else None
         self.recent = []  # sounds of the last unplaced pieces, searched together with the next one
         self.guessed = None  # following: the word the marker jumped to as the voice came back
+        self.home = self.e.quran.sura[w] if w is not None else None  # the reciter's surah: searched first when lost
+        self.settled = w is not None  # placed (or picked): from now on another surah is only offered, not taken
 
     def voice_back(self):
         """Following from the mic: once the voice has been back for 0.2 s after a pause (not a click), the reciter is
@@ -239,7 +242,10 @@ class Session:
             self.judge(heard, conf, times, p, msg)
         self.send(msg)
         Q = self.e.quran
-        where = self.e.where(msg["w0"], msg["w1"]) if "w0" in msg else msg.get("special") or "place unknown"
+        e = msg.get("elsewhere")
+        where = (self.e.where(msg["w0"], msg["w1"]) if "w0" in msg
+                 else f"another surah, {self.e.where(e['w0'], e['w1'])}: asked" if e
+                 else msg.get("special") or "place unknown")
         verdicts = Counter(x["v"] for x in msg.get("words", []))
         flags = [f"«{Q.text[x['w']]}» {x['v']}: {x['exp']} → {x['got'] or '—'} ({x['conf']}%)"
                  for x in msg.get("words", []) if x["v"] != "ok"]
@@ -248,15 +254,16 @@ class Session:
                if verdicts else ""),
             f"heard: {msg['heard']}", *flags, self.e.ear.memory())
 
-    def find(self, q):
-        """Whole-Quran search: (a clear place or None, the candidates to show)."""
+    def find(self, q, only=None, skip=None):
+        """Whole-Quran search (only in surah `only`, or in all but surah `skip`, when given): (a clear place or
+        None, the candidates to show)."""
         L = self.e.loc
-        cands = L.candidates(q)
+        cands = L.candidates(q, only=only, skip=skip)
         if L.clear(cands, len(q)):
             return cands[0], cands
         if self.recent:  # a short or common piece: search again with the pieces just before it
             ctx = "".join(self.recent) + q
-            wide = L.candidates(ctx)
+            wide = L.candidates(ctx, only=only, skip=skip)
             if L.clear(wide, len(ctx)):
                 return L.follow(q, self.e.quran.word_start[wide[0].w0]), wide
         return None, cands
@@ -302,12 +309,21 @@ class Session:
                 near = L.follow(q, anchor)
                 if place is None or near.score > place.score:
                     place = near
-        if place is None or place.score < 0.6:  # unknown or lost: search the whole Quran (only CPU: heard already)
-            found, cands = self.find(q)
+        if place is None or place.score < 0.6:  # unknown or lost: the rest of this surah, then the rest of the Quran
+            found, cands = self.find(q, only=self.home) if self.home is not None else (None, [])
+            if found and not any(Q.ayah[w] for w in range(found.w0, found.w1 + 1)):
+                found = None  # a basmala: tells nothing about the place
+            if found is None:
+                found, others = self.find(q, skip=self.home)
+                cands = sorted(cands + others, key=lambda c: -c.score)[:5]
             msg["candidates"] = [self.place_json(c) for c in cands]
             if found and (place is None or found.score >= place.score + 0.15):
-                place = found
-                msg["found"] = True
+                if self.settled and Q.sura[found.w0] != self.home:
+                    msg["elsewhere"] = self.place_json(found)  # another surah: the reader is asked before going there
+                    place = None
+                else:
+                    place = found
+                    msg["found"] = True
             elif cands and cands[0].score >= 0.7 and not any(Q.ayah[w] for w in range(cands[0].w0, cands[0].w1 + 1)):
                 place, msg["special"] = None, "basmala"  # said before any surah: tells nothing about the place
             elif place is not None and (place.score < 0.45 or len(q) < 12):
@@ -330,4 +346,5 @@ class Session:
             words, extras = [{"w": x["w"], "v": "ok", "t0": x["t0"], "t1": x["t1"]} for x in words], []
         msg.update(w0=w0, w1=w1, score=place.score, words=words, extras=extras)
         self.pos, self.last_word = Q.word_start[w1] + len(Q.toks[w1]), w1
+        self.home, self.settled = Q.sura[w1], True
         self.placed.append((p.t0, p.t1, w0, w1))

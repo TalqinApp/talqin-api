@@ -151,6 +151,8 @@ class Tracker {
   double _guessedAt = double.negativeInfinity; // ...for the voice that came back at this second
   List<bool> _back = []; // did the reciter go back after each guess?
   List<Uint8List> _recent = []; // sounds of the last unplaced phrases, searched together with the next one
+  int? _home; // the reciter's surah: searched first when the place is lost
+  bool _settled = false; // a phrase was placed (or the place picked): another surah is only offered from now on
   List<Token> _piece = []; // the phrase being said
   double _pieceT0 = 0;
   _Loudness _loud = _Loudness();
@@ -172,6 +174,7 @@ class Tracker {
     _guessedAt = double.negativeInfinity;
     _back = [];
     at(word);
+    _settled = false; // each recitation's first phrase may be anywhere in the Quran
   }
 
   /// The reciter is about to say word w (picked in the app, or found).
@@ -181,6 +184,8 @@ class Tracker {
     _lastWord = _shown = w != null ? w - 1 : null;
     _recent = [];
     _guessed = null;
+    _home = w != null ? _sura[w] : null;
+    _settled = w != null;
   }
 
   /// New audio, and the sounds the model wrote meanwhile; [heardS]: seconds of audio given to the model so far.
@@ -299,13 +304,14 @@ class Tracker {
     return [Interim(candidates: [for (final c in cands) _candidate(c)])];
   }
 
-  /// session.find: a clear place in the whole Quran, else with the phrases just before it.
-  (Place?, List<Place>) _find(Uint8List q) {
-    final cands = loc.candidates(q);
+  /// session.find: a clear place in the whole Quran (or only in surah [only], or in all but surah [skip]), else with
+  /// the phrases just before it.
+  (Place?, List<Place>) _find(Uint8List q, {int? only, int? skip}) {
+    final cands = loc.candidates(q, only: only, skip: skip);
     if (loc.clear(cands, q.length)) return (cands[0], cands);
     if (_recent.isNotEmpty) {
       final ctx = _join([..._recent, q]);
-      final wide = loc.candidates(ctx);
+      final wide = loc.candidates(ctx, only: only, skip: skip);
       if (loc.clear(wide, ctx.length)) return (loc.follow(q, s.wordStart[wide[0].w0]), wide);
     }
     return (null, cands);
@@ -356,12 +362,26 @@ class Tracker {
     if ((place == null || place.score < 0.6) && !opts.find) {
       if (place != null && (place.score < 0.45 || q.length < 12)) place = null; // the app will give the place
     } else if (place == null || place.score < 0.6) {
-      // unknown or lost: search the whole Quran
-      final (found, cands) = _find(q);
+      // unknown or lost: the rest of the reciter's surah, then the rest of the Quran
+      final home = _home;
+      var (found, cands) = home != null ? _find(q, only: home) : (null, <Place>[]);
+      if (found != null && !_hasAyah(found)) found = null; // a basmala: tells nothing about the place
+      if (found == null) {
+        final (far, others) = _find(q, skip: home);
+        found = far;
+        cands = [...cands, ...others];
+        stableSort<Place>(cands, (x, y) => _sign(y.score - x.score));
+        cands = cands.take(5).toList();
+      }
       msg.candidates = [for (final c in cands) _candidate(c)];
       if (found != null && (place == null || found.score >= place.score + 0.15)) {
-        place = found;
-        msg.found = true;
+        if (_settled && _sura[found.w0] != home) {
+          msg.elsewhere = _candidate(found); // another surah: the reader is asked before going there
+          place = null;
+        } else {
+          place = found;
+          msg.found = true;
+        }
       } else if (cands.isNotEmpty && cands[0].score >= 0.7 && !_hasAyah(cands[0])) {
         place = null; // said before any surah: tells nothing about the place
         msg.special = 'basmala';
@@ -398,6 +418,8 @@ class Tracker {
       ..extras = [];
     _pos = s.after(w1);
     _lastWord = w1;
+    _home = _sura[w1];
+    _settled = true;
     if (_shown == null || _shown! < w1 || _shown! > w1 + 40) _shown = w1;
     return place;
   }
@@ -409,3 +431,5 @@ class Tracker {
     return false;
   }
 }
+
+int _sign(double x) => x < 0 ? -1 : (x > 0 ? 1 : 0);

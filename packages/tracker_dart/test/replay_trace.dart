@@ -1,7 +1,8 @@
 // The Dart tracker against the TypeScript one, step by step on whole recordings: ../tracker/test/record_trace.ts
 // kept, for every 0.1 s of audio, the sounds the real model wrote and what the TypeScript tracker answered; here the
 // same audio and sounds go into lib/src/tracker.dart, which must answer exactly the same (every message, every number)
-// and let the model start afresh at the same moments.
+// and let the model start afresh at the same moments; and its messages, fed to lib/src/steady.dart as the app feeds
+// them, must leave the marker where the TypeScript steady.ts left it, showing the same words said.
 // Run from packages/tracker_dart/:  dart run test/replay_trace.dart <bundle dir> <trace.jsonl>
 import 'dart:convert';
 import 'dart:io';
@@ -35,6 +36,8 @@ void main(List<String> args) {
   final tracker = Tracker(sounds, Locator(sounds), Uint8List.fromList((words['sura'] as List).cast<int>()),
       Uint16List.fromList((words['ayah'] as List).cast<int>()));
   Float32List? audio;
+  var steady = Steady();
+  var marker = const Marker(null, null);
   var steps = 0, messages = 0, bad = 0, run = '';
   final watch = Stopwatch()..start();
   void differ(String what, Object? want, Object? got) {
@@ -53,6 +56,9 @@ void main(List<String> args) {
       final o = step['opts'] as Map<String, dynamic>;
       tracker.start(step['word'] as int?, TrackOptions(
           find: o['find'] as bool, jumps: o['jumps'] as bool, pieces: o['pieces'] as bool, places: o['places'] as bool));
+      final word = step['word'] as int?;
+      steady = Steady();
+      marker = Marker(word != null ? word - 1 : null, null, before: true);
       continue;
     }
     steps++;
@@ -72,8 +78,19 @@ void main(List<String> args) {
     final got = [for (final m in out) m.toJson()];
     messages += got.length;
     if (!same(step['out'], jsonDecode(jsonEncode(got)))) differ('at step $k', step['out'], got);
+    // the app's marker, from the same messages
+    final said = <List<int>>[];
+    for (final m in [...out, if (k == 'stop') const Done()]) {
+      if (m is PlaceMessage) continue;
+      final (to, s) = steady.take(m, marker);
+      marker = to;
+      said.addAll([for (final (a, b) in s) [a, b]]);
+    }
+    final shown = {'marker': [marker.current, marker.next, marker.before], if (said.isNotEmpty) 'said': said};
+    final want = {'marker': step['marker'], if (step['said'] != null) 'said': step['said']};
+    if (!same(want, jsonDecode(jsonEncode(shown)))) differ('the marker at step $k', want, shown);
   }
   print('$steps steps, $messages messages in ${(watch.elapsedMilliseconds / 1000).toStringAsFixed(1)} s: '
-      '${bad > 0 ? '$bad DIFFERENT' : 'all the same as the TypeScript tracker'}');
+      '${bad > 0 ? '$bad DIFFERENT' : 'all the same as the TypeScript tracker (messages and marker)'}');
   exit(bad > 0 ? 1 : 0);
 }
