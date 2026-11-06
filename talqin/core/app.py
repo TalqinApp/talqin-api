@@ -11,7 +11,6 @@ Run:  uvicorn talqin.core.app:app   (deploy/README.md; the data from `python -m 
   GET /v1/riwayat/{id}/sounds             the Quran as sounds, for following
   GET /v1/files/stream/{version}/{name}   the streaming model's files (an address never changes: cached for good)
   WS  /v1/riwayat/{id}/recite             one recitation followed here (docs/protocol.md)
-  GET /privacy                            the privacy policy
 """
 import asyncio
 import json
@@ -23,14 +22,13 @@ import numpy as np
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse
 
 from .. import config
 from ..riwayat import served
 from ..stream import StreamModel
 from ..web import allowed, packed, send_packed
 from .hearing import recognizer
-from .pages import PRIVACY
 from .session import FollowSession
 from .sounds import Sounds, SoundsLocator
 
@@ -135,10 +133,6 @@ def create_app():
     @app.get("/health")
     def health():
         return {"ok": True}
-
-    @app.get("/privacy", response_class=HTMLResponse)
-    def privacy():
-        return PRIVACY
 
     @app.websocket("/v1/riwayat/{rid}/recite")
     async def recite(socket: WebSocket, rid: str):

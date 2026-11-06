@@ -16,7 +16,7 @@ It runs in Docker: the same Python and packages everywhere, restarted by itself 
    curl -fsSL https://get.docker.com | sh          # Docker and its compose plugin
    ufw allow OpenSSH && ufw allow 80 && ufw allow 443 && ufw --force enable
    git clone <the talqin-api repo> /opt/talqin-api && cd /opt/talqin-api
-   cp deploy/.env.example deploy/.env               # then set TALQIN_CONTACT (shown on /privacy) and WORKERS
+   cp deploy/.env.example deploy/.env               # then set WORKERS
    docker compose -f deploy/docker-compose.yml up -d --build
    ```
 
