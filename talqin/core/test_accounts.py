@@ -1,0 +1,110 @@
+"""The readers' progress kept by the server (accounts.py), on a real PostgreSQL: only a valid sign-in of this
+project gets in, recitations are kept once each and only for their reader, a document is written only over the
+version read (two phones), and deleting the account leaves nothing.
+
+Run:  TALQIN_TEST_DATABASE=postgresql://talqin:test@127.0.0.1:55432/talqin python -m pytest talqin/core/test_accounts.py
+  (a throwaway database: docker run --rm -e POSTGRES_USER=talqin -e POSTGRES_PASSWORD=test -e POSTGRES_DB=talqin
+   -p 127.0.0.1:55432:5432 postgres:17-alpine)
+"""
+import os
+import time
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from . import accounts
+
+URL = os.environ.get("TALQIN_TEST_DATABASE")
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)  # as Google's signing keys
+
+
+def token(uid, project=accounts.PROJECT, expires_in=3600, key=KEY):
+    now = int(time.time())
+    return jwt.encode({"iss": f"https://securetoken.google.com/{project}", "aud": project, "sub": uid,
+                       "iat": now, "exp": now + expires_in, "auth_time": now}, key, algorithm="RS256",
+                      headers={"kid": "test"})
+
+
+def as_(uid, **kw):
+    return {"Authorization": f"Bearer {token(uid, **kw)}"}
+
+
+@pytest.fixture
+def client(monkeypatch):
+    if not URL:
+        pytest.skip("no TALQIN_TEST_DATABASE")
+    monkeypatch.setattr(accounts, "signing_key", lambda t: KEY.public_key())  # our test key instead of Google's
+    monkeypatch.setattr(accounts, "DATABASE", URL)
+    accounts.open_db()
+    with accounts.pool.connection() as conn:
+        conn.execute("truncate readers cascade")
+    app = FastAPI()
+    app.include_router(accounts.router)
+    yield TestClient(app)
+    accounts.close_db()
+
+
+def session(sid, day="2026-11-06"):
+    return {"id": sid, "day": day, "at": 0, "r": "warsh", "m": "follow", "s": 61.5, "w": [[10, 20]]}
+
+
+def test_no_database_no_accounts(monkeypatch):
+    monkeypatch.setattr(accounts, "pool", None)
+    app = FastAPI()
+    app.include_router(accounts.router)
+    assert TestClient(app).get("/v1/me", headers=as_("a")).status_code == 503
+
+
+def test_only_a_valid_sign_in_of_this_project(client):
+    assert client.get("/v1/me").status_code == 401
+    assert client.get("/v1/me", headers={"Authorization": "Bearer not-a-token"}).status_code == 401
+    assert client.get("/v1/me", headers=as_("a", project="another-project")).status_code == 401
+    assert client.get("/v1/me", headers=as_("a", expires_in=-3600)).status_code == 401
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    assert client.get("/v1/me", headers=as_("a", key=other)).status_code == 401  # not signed by Google's key
+    assert client.get("/v1/me", headers=as_("a")).json() == {"sessions": 0, "docs": []}
+
+
+def test_recitations_kept_once_and_for_their_reader(client):
+    a, b = as_("reader-a"), as_("reader-b")
+    assert client.post("/v1/me/sessions", json={"sessions": [session("1"), session("2")]}, headers=a).status_code == 200
+    client.post("/v1/me/sessions", json={"sessions": [session("2"), session("3")]}, headers=a)  # "2" sent again
+    client.post("/v1/me/sessions", json={"sessions": [session("1")]}, headers=b)
+    got = client.get("/v1/me/sessions", headers=a).json()
+    assert [s["id"] for s in got["sessions"]] == ["1", "2", "3"]
+    assert got["sessions"][0] == session("1") and not got["more"]
+    assert client.get(f"/v1/me/sessions?after={got['after']}", headers=a).json()["sessions"] == []
+    client.post("/v1/me/sessions", json={"sessions": [session("4")]}, headers=a)  # from another phone, later
+    assert [s["id"] for s in client.get(f"/v1/me/sessions?after={got['after']}", headers=a).json()["sessions"]] == ["4"]
+    assert client.get("/v1/me", headers=b).json()["sessions"] == 1
+    assert client.post("/v1/me/sessions", json={"sessions": [{"day": "x"}]}, headers=a).status_code == 422
+    too_many = {"sessions": [session(str(i)) for i in range(accounts.MAX_SESSIONS + 1)]}
+    assert client.post("/v1/me/sessions", json=too_many, headers=a).status_code == 413
+
+
+def test_a_document_only_over_the_version_read(client):
+    a = as_("reader-a")
+    assert client.get("/v1/me/docs/plans", headers=a).json() == {"version": 0, "data": None}
+    assert client.put("/v1/me/docs/plans", json={"version": 0, "data": {"plans": [1]}}, headers=a).json() == {"version": 1}
+    # another phone still had version 0: refused, with the newer one to merge
+    r = client.put("/v1/me/docs/plans", json={"version": 0, "data": {"plans": [2]}}, headers=a)
+    assert r.status_code == 409 and r.json()["detail"] == {"version": 1, "data": {"plans": [1]}}
+    assert client.put("/v1/me/docs/plans", json={"version": 1, "data": {"plans": [1, 2]}}, headers=a).json() == {"version": 2}
+    assert client.get("/v1/me/docs/plans", headers=a).json() == {"version": 2, "data": {"plans": [1, 2]}}
+    assert client.get("/v1/me/docs/wird", headers=a).json()["version"] == 0  # each kind apart
+    assert client.get("/v1/me/docs/other", headers=a).status_code == 404
+
+
+def test_deleting_the_account_leaves_nothing(client):
+    a = as_("reader-a")
+    client.post("/v1/me/sessions", json={"sessions": [session("1")]}, headers=a)
+    client.put("/v1/me/docs/wird", json={"version": 0, "data": {"kind": "minutes"}}, headers=a)
+    client.post("/v1/me/sessions", json={"sessions": [session("1")]}, headers=as_("reader-b"))
+    assert client.delete("/v1/me", headers=a).json() == {"deleted": True}
+    with accounts.pool.connection() as conn:
+        assert conn.execute("select count(*) from sessions where uid = 'reader-a'").fetchone()[0] == 0
+        assert conn.execute("select count(*) from docs where uid = 'reader-a'").fetchone()[0] == 0
+        assert conn.execute("select count(*) from sessions").fetchone()[0] == 1  # the other reader's stays

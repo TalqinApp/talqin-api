@@ -11,6 +11,7 @@ Run:  uvicorn talqin.core.app:app   (deploy/README.md; the data from `python -m 
   GET /v1/riwayat/{id}/sounds             the Quran as sounds, for following
   GET /v1/files/stream/{version}/{name}   the streaming model's files (an address never changes: cached for good)
   WS  /v1/riwayat/{id}/recite             one recitation followed here (docs/protocol.md)
+  .../v1/me/...                           each signed-in reader's progress (accounts.py)
 """
 import asyncio
 import json
@@ -28,6 +29,7 @@ from .. import config
 from ..riwayat import served
 from ..stream import StreamModel
 from ..web import allowed, packed, send_packed
+from . import accounts
 from .hearing import recognizer
 from .session import FollowSession
 from .sounds import Sounds, SoundsLocator
@@ -74,7 +76,10 @@ async def lifespan(app):
     for r in served():
         c = cores[r.id] = Core(r)
         print(f"ready: {r.id}, streaming model {c.stream.name}, sounds {c.sounds.version}", flush=True)
+    accounts.open_db()
+    print(f"accounts: {'kept' if accounts.pool else 'not kept (no TALQIN_DATABASE)'}", flush=True)
     yield
+    accounts.close_db()
 
 
 class Gzip(GZipMiddleware):
@@ -91,7 +96,8 @@ def create_app():
                   description="Quran recitation: follow it and find the ayah. Messages: docs/protocol.md.")
     app.add_middleware(Gzip, minimum_size=1000)
     app.add_middleware(CORSMiddleware, allow_origins=["*"] if "*" in config.ORIGINS else config.ORIGINS,
-                       allow_methods=["GET", "POST"], allow_headers=["*"])
+                       allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["*"])
+    app.include_router(accounts.router)
 
     @app.middleware("http")
     async def caching(request, call_next):

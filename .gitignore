@@ -20,3 +20,4 @@ models/
 .idea/
 *.log
 _mistakes/
+backups/

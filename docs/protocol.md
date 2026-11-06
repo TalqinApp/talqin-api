@@ -16,6 +16,7 @@ A riwayah is named by its id: `warsh` for now (see `talqin/riwayat/`).
 | `GET /v1/files/stream/{version}/{name}` | The streaming model's files (`model.int8.onnx`, `tokens.txt`); a version never changes, so cache them for good |
 | `WS /v1/riwayat/{id}/recite` | One recitation (below) |
 | `GET /v1/config` | The production server (`talqin.core`): `{website, min_app}`, the oldest app version it still serves |
+| `.../v1/me/...` | The production server: each signed-in reader's progress (below) |
 
 - `quran` and `sounds` are sent gzipped with an ETag: a client that has them already gets "304 not modified".
 - `RiwayahInfo`: `{id, name, short, model: {name, device, int8}, mistakes, stream}`. `stream` is null without a
@@ -27,6 +28,20 @@ A riwayah is named by its id: `warsh` for now (see `talqin/riwayat/`).
   sends no `Origin`).
 - The addresses from before `/v1` (`/api/quran`, `/api/info`, `/api/sounds`, `/api/stream/...`, `/api/ws`) still
   answer for the default riwayah, for pages built before. They will go.
+
+## A reader's progress: `/v1/me` (production server)
+
+Each request carries the Firebase ID token of the app's Google sign-in (`Authorization: Bearer <token>`); the server
+keeps only the account's id (uid). 401: no valid sign-in; 503: this server keeps no accounts.
+
+| Address | Body / answer |
+|---|---|
+| `POST /v1/me/sessions` | `{sessions: [...]}`: recitations (the app's `activity.dart` lines, `{id, day, at, r, m, s, w}`), each kept once by its `id`; at most 1000 a time |
+| `GET /v1/me/sessions?after=N` | `{sessions, after, more}`: the recitations kept after `N` (0: all), `after` to ask from next time |
+| `GET /v1/me/docs/{kind}` | `{version, data}` (`kind`: `plans` or `wird`; version 0 and data null: none yet) |
+| `PUT /v1/me/docs/{kind}` | `{version, data}`: the next version, written only over `version` (the one read); else 409 with `detail: {version, data}`, the newer one to merge |
+| `GET /v1/me` | `{sessions, docs}`: how many recitations, which documents |
+| `DELETE /v1/me` | Everything kept for the account (the app asks first when the reader deletes it) |
 
 ## A recitation: `WS /v1/riwayat/{id}/recite`
 

@@ -4,3 +4,6 @@ uvicorn[standard]
 numpy
 edlib
 sherpa-onnx==2.0.1
+psycopg[binary]  # the readers' progress (accounts.py), in PostgreSQL
+psycopg_pool
+PyJWT[crypto]  # their Google sign-in, checked

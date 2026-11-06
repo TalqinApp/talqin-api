@@ -1,7 +1,9 @@
 # The production server
 
 `core.talqin.app` runs the core API (`talqin/core`): the Quran's text and sounds, the streaming model's files, and
-recitations followed with the small model for the phones that cannot run it. No GPU, no big model, no PyTorch.
+recitations followed with the small model for the phones that cannot run it, and each signed-in reader's progress
+(statistics, daily wird, memorization plans) in PostgreSQL (`talqin/core/accounts.py`). No GPU, no big model, no
+PyTorch.
 Checking mistakes needs the judging server (`talqin/api`, on a GPU), later.
 
 It runs in Docker: the same Python and packages everywhere, restarted by itself if it stops, HTTPS by Caddy
@@ -16,7 +18,7 @@ It runs in Docker: the same Python and packages everywhere, restarted by itself 
    curl -fsSL https://get.docker.com | sh          # Docker and its compose plugin
    ufw allow OpenSSH && ufw allow 80 && ufw allow 443 && ufw --force enable
    git clone <the talqin-api repo> /opt/talqin-api && cd /opt/talqin-api
-   cp deploy/.env.example deploy/.env               # then set WORKERS
+   cp deploy/.env.example deploy/.env               # then set WORKERS and DB_PASSWORD (openssl rand -hex 24)
    docker compose -f deploy/docker-compose.yml up -d --build
    ```
 
@@ -34,6 +36,23 @@ cd /opt/talqin-api && git pull && docker compose -f deploy/docker-compose.yml up
 
 The texts the server sends (`data/<riwayah>/core/`) come from `python -m talqin.core.export`, run on a computer with
 the judging model; commit them when they change.
+
+## The readers' progress
+
+Kept in the `db_data` volume. Each night, a copy (compressed, the last 14 kept), sent to R2 too when rclone has an
+`r2` remote:
+
+```bash
+crontab -e      # then:  30 3 * * * /opt/talqin-api/deploy/backup.sh >> /var/log/talqin-backup.log 2>&1
+```
+
+To put a copy back: `gunzip -c backups/talqin-<day>.sql.gz | docker compose -f deploy/docker-compose.yml exec -T db
+psql -U talqin talqin` (into an empty database).
+
+`docker compose -f deploy/docker-compose.yml exec api python -m talqin.core.accounts report` shows how many readers
+there are and the last days' recitations. A deletion asked for by email: find the account's uid in the Firebase
+console (Authentication, by the email), then `... exec api python -m talqin.core.accounts delete <uid>`, and delete
+the account there too.
 
 ## Looking at it
 
