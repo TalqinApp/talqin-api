@@ -14,11 +14,33 @@ services:
       TALQIN_MIN_APP: ${TALQIN_MIN_APP:-0.2.0}
       TALQIN_DATABASE: postgresql://talqin:${DB_PASSWORD:?set DB_PASSWORD in deploy/.env}@db/talqin
       FIREBASE_PROJECT: ${FIREBASE_PROJECT:-talqin-signin}
+      TALQIN_STAFF_TOKEN: ${TALQIN_STAFF_TOKEN:-}  # the dashboard's key to the feed and the recordings' audio
+      RECORDINGS_DIR: /data/recordings
+    image: talqin-core
+    volumes:
+      - recordings:/data/recordings
     expose:
       - "8000"
     depends_on:
       db:
         condition: service_healthy
+
+  # the readers' shared recordings, cut at their pauses and given word times (recordings.py), one at a time
+  recorder:
+    image: talqin-core
+    pull_policy: never  # the api's image, built above
+    restart: unless-stopped
+    command: ["nice", "-n", "10", "python", "-m", "talqin.core.recordings", "work"]
+    environment:
+      TALQIN_DATABASE: postgresql://talqin:${DB_PASSWORD:?set DB_PASSWORD in deploy/.env}@db/talqin
+      RECORDINGS_DIR: /data/recordings
+    volumes:
+      - recordings:/data/recordings
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_started
 
   db:
     image: postgres:17-alpine
@@ -52,3 +74,4 @@ volumes:
   caddy_data:
   caddy_config:
   db_data:  # the readers' progress: deploy/backup.sh copies it each night
+  recordings:  # the shared recordings (the dashboard keeps a copy on the second storage)

@@ -1,0 +1,455 @@
+"""The readers' recitations, shared by their choice, for training Talqin's models (the dashboard's NewRecordings).
+The app asks once whether to share, keeps each recitation, and sends it on Wi-Fi: its audio (16 kHz mono 16-bit WAV,
+at most 12 minutes a part) and the phrases its tracker heard, cut at pauses as the training clips are. Here each
+phrase is cut at the pauses around it (the tracker's loudness rule), kept as FLAC, and given the time of each word
+(the streaming model's sounds lined up with the words' sounds, as word_times.py does for the reciters, without
+the stray sound the model writes where its audio starts). The dashboard
+(Django) reads what changed from the feed, copies the audio, and keeps a copy on the second storage.
+
+  PUT    /v1/me/recordings/{id}          one recitation: form fields `meta` (JSON, below) and `audio` (the WAV)
+  DELETE /v1/me/recordings               all of the reader's recordings, here and (through the feed) in the dashboard
+  GET    /v1/staff/feed?after=N          what changed after N, in order: reader, reader_gone, recording,
+                                         recording_gone (the dashboard's key: TALQIN_STAFF_TOKEN)
+  GET    /v1/staff/audio/{id}/{n}.flac   a piece's audio
+
+meta: {"riwayah", "mode", "app", "tracking", "at", "reader": {"sex", "age", "tajweed"} (what the reader chose to give),
+       "pieces": [{"t0", "t1" (seconds in the audio: its first and last sounds heard), "w0", "w1" (its words),
+                   "special" (istiadha, basmala), "heard", "verdicts"}]}
+
+The cutting runs apart from the API, one recording at a time:   python -m talqin.core.recordings work
+                                                                 python -m talqin.core.recordings report | retry
+Settings: RECORDINGS_DIR (where the audio is kept), TALQIN_STAFF_TOKEN (the dashboard's key: long and random).
+"""
+import hmac
+import io
+import json
+import math
+import os
+import re
+import shutil
+import sys
+import time
+import wave
+from pathlib import Path
+
+import edlib
+import numpy as np
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from psycopg.types.json import Jsonb
+
+from .. import config
+from ..riwayat import served
+from ..stream import StreamModel
+from . import accounts
+from .hearing import recognizer
+from .tracker import FLOOR_GAP_DB, FRAME, KEEP_DB, LEVELS_S, LOUD_DB, PAUSE_S, RANGE_DB, SR
+
+DIR = Path(os.environ.get("RECORDINGS_DIR", "/data/recordings"))
+STAFF_TOKEN = os.environ.get("TALQIN_STAFF_TOKEN", "")
+ID = re.compile(r"^[0-9a-f]{32}-[0-9]{1,3}$")  # the app's recitation id, and the part
+MAX_SECONDS = 12 * 60
+MAX_BYTES = 44 + MAX_SECONDS * SR * 2 + 4096
+MAX_PIECES = 600
+MAX_WORDS = 300  # in one piece
+TRIES = 3  # a recording whose cutting stopped the worker this often is set aside (failed)
+PAD_S = 0.3  # audio kept before the voice starts and after it ends (vad.py)
+DELAY = 0.2  # the model writes a sound about this long after it starts (the first sound after the voice starts:
+             # median 0.14 to 0.26 s on 282 ayahs of two reciters)
+LEAD_S = 0.5  # audio heard before a piece: the model writes a stray sound where its audio starts
+
+SCHEMA = """
+create table if not exists recordings (
+  id text primary key,
+  uid text references readers on delete set null,
+  created timestamptz not null default now(),
+  state text not null default 'new',  -- new: waits to be cut; done; failed
+  tries integer not null default 0,
+  seconds real not null,
+  meta jsonb not null,
+  data jsonb);
+create index if not exists recordings_uid on recordings (uid);
+create index if not exists recordings_new on recordings (created) where state = 'new';
+"""
+accounts.more_schema.append(SCHEMA)
+
+router = APIRouter(prefix="/v1")
+
+
+def files_of(rid):
+    return DIR / rid[:2] / rid
+
+
+def incoming(rid):
+    return DIR / "incoming" / f"{rid}.wav"
+
+
+def remove(rid):
+    incoming(rid).unlink(missing_ok=True)
+    shutil.rmtree(files_of(rid), ignore_errors=True)
+
+
+def delete_of(conn, uid):
+    """All of a reader's recordings: their rows and files, and the dashboard told (the feed)."""
+    ids = [rid for (rid,) in conn.execute("delete from recordings where uid = %s returning id", (uid,))]
+    for rid in ids:
+        accounts.log(conn, "recording_gone", rid)
+        remove(rid)
+    return ids
+
+
+def _forget(conn, uid, keep_recordings):  # an account deleted: its recordings too, or (keep) only unlinked from it
+    if not keep_recordings:
+        delete_of(conn, uid)
+
+
+accounts.on_forget.append(_forget)
+
+
+def wav_pcm(data):
+    """16 kHz mono 16-bit WAV bytes as samples; ValueError for anything else."""
+    try:
+        with wave.open(io.BytesIO(data)) as w:
+            if (w.getnchannels(), w.getsampwidth(), w.getframerate()) != (1, 2, SR):
+                raise ValueError("16 kHz mono 16-bit WAV only")
+            return np.frombuffer(w.readframes(w.getnframes()), "<i2")
+    except (wave.Error, EOFError) as e:
+        raise ValueError(f"not a WAV file: {e}") from e
+
+
+def check_meta(meta, seconds):
+    """What the app says about the audio, checked (422 when wrong)."""
+    def bad(why):
+        raise HTTPException(422, why)
+
+    if not isinstance(meta, dict) or not isinstance(meta.get("pieces"), list):
+        bad("no pieces")
+    if len(meta["pieces"]) > MAX_PIECES:
+        bad("too many pieces")
+    if meta.get("riwayah") not in {r.id for r in served()}:
+        bad("no such riwayah here")
+    for p in meta["pieces"]:
+        if not isinstance(p, dict):
+            bad("a piece is not an object")
+        t0, t1 = p.get("t0"), p.get("t1")
+        if not all(isinstance(t, (int, float)) and math.isfinite(t) for t in (t0, t1)) or not 0 <= t0 <= t1 <= seconds + 1:
+            bad("a piece's times are not in the audio")
+        if any(p.get(k) is not None and (not isinstance(p[k], int) or p[k] < 0) for k in ("w0", "w1")):
+            bad("a piece's words are not word numbers")
+
+
+@router.put("/me/recordings/{rid}")
+def put_recording(rid: str, meta: str = Form(...), audio: UploadFile = File(...), uid: str = Depends(accounts.reader)):
+    if not ID.match(rid):
+        raise HTTPException(422, "not a recording id")
+    with accounts.pool.connection() as conn:
+        row = conn.execute("select uid from recordings where id = %s", (rid,)).fetchone()
+    if row is not None:  # sent before (the answer was lost): kept once
+        if row[0] != uid:
+            raise HTTPException(409, "the id is taken")
+        return {"kept": True}
+    data = audio.file.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise HTTPException(413, f"at most {MAX_SECONDS // 60} minutes a part")
+    try:
+        seconds = len(wav_pcm(data)) / SR
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    try:
+        m = json.loads(meta)
+    except ValueError:
+        raise HTTPException(422, "meta is not JSON")
+    check_meta(m, seconds)
+    path = incoming(rid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.part")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    with accounts.pool.connection() as conn:
+        conn.execute("insert into recordings (id, uid, seconds, meta) values (%s, %s, %s, %s) on conflict (id) do nothing",
+                     (rid, uid, seconds, Jsonb(m)))
+    return {"kept": True}
+
+
+@router.delete("/me/recordings")
+def forget_recordings(uid: str = Depends(accounts.reader)):
+    with accounts.pool.connection() as conn:
+        return {"deleted": len(delete_of(conn, uid))}
+
+
+def staff(authorization: str = Header(default="")):
+    """The dashboard, by its key."""
+    if not STAFF_TOKEN or accounts.pool is None:
+        raise HTTPException(503, "no staff key on this server")
+    if not hmac.compare_digest(authorization.encode(), f"Bearer {STAFF_TOKEN}".encode()):
+        raise HTTPException(401, "not the staff key")
+
+
+@router.get("/staff/feed", dependencies=[Depends(staff)])
+def feed(after: int = 0, limit: int = 200):
+    limit = max(1, min(limit, 500))
+    with accounts.pool.connection() as conn:
+        rows = conn.execute("select seq, at, kind, ref, data from feed where seq > %s order by seq limit %s",
+                            (after, limit)).fetchall()
+    return {"events": [{"seq": s, "at": at.isoformat(), "kind": k, "ref": r, "data": d} for s, at, k, r, d in rows],
+            "after": rows[-1][0] if rows else after, "more": len(rows) == limit}
+
+
+@router.get("/staff/audio/{rid}/{n}.flac", dependencies=[Depends(staff)])
+def piece_audio(rid: str, n: int):
+    path = files_of(rid) / f"{n}.flac"
+    if not ID.match(rid) or not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path, media_type="audio/flac")
+
+
+# --- the cutting ---------------------------------------------------------------------------------------------------
+
+def phrases(pcm):
+    """Where the voice is, by the tracker's loudness rule (tracker.py's Loudness): stretches of voice with no pause
+    (PAUSE_S) inside, [(start, end)] in seconds. The room's levels come from the 15 s around each moment (live, the
+    tracker has only the seconds before, so the first ones count as voice until the reader is heard)."""
+    n = len(pcm) // FRAME
+    if n == 0:
+        return []
+    frames = pcm[:n * FRAME].astype(np.float64).reshape(n, FRAME)
+    db = 10 * np.log10(np.mean(frames ** 2, axis=1) + 1e-10)
+    half, step = round(LEVELS_S * SR / FRAME) // 2, 16  # the levels anew every half second
+    out, speaking, start, last = [], False, None, 0.0
+    for b in range(0, n, step):
+        c = min(n, b + step)
+        floor, peak = np.percentile(db[max(0, b - half):min(n, c + half)], [5, 90])
+        floor = min(floor, peak - FLOOR_GAP_DB)
+        on, goes = max(floor + LOUD_DB, peak - RANGE_DB), max(floor + KEEP_DB, peak - RANGE_DB)
+        for i in range(b, c):
+            speaking = db[i] > on or (speaking and db[i] > goes)
+            if speaking:
+                t = i * FRAME / SR
+                if start is None:
+                    start = t
+                elif t - last >= PAUSE_S:
+                    out.append((start, last))
+                    start = t
+                last = t + FRAME / SR
+    if start is not None:
+        out.append((start, last))
+    return out
+
+
+def spans(pieces, voice, seconds):
+    """Where to cut each piece (sorted by t0): from PAD_S before the voice its sounds are in until PAD_S after it,
+    never into the next piece. [(start, end, voice start, voice end)] in seconds."""
+    out = []
+    for p in pieces:
+        inside = [(a, b) for a, b in voice if b > p["t0"] and a < p["t1"] + 0.05]
+        if not inside:  # a short piece just before its voice (the model writes a sound early): the nearest voice
+            near = min(voice, key=lambda v: max(v[0] - p["t1"], p["t0"] - v[1]), default=None)
+            if near is not None and max(near[0] - p["t1"], p["t0"] - near[1]) < 0.4:
+                inside = [near]
+        v0, v1 = (min(a for a, _ in inside), max(b for _, b in inside)) if inside else (p["t0"], p["t1"] + 0.4)
+        out.append([max(0.0, v0 - PAD_S), min(seconds, v1 + PAD_S), v0, v1])
+    for k in range(len(out) - 1):
+        x, y = out[k], out[k + 1]
+        if x[1] > y[0]:  # too close: halfway between their voices (or their sounds, when the tracker cut a phrase)
+            mid = (x[3] + y[2]) / 2 if x[3] <= y[2] else (pieces[k]["t1"] + pieces[k + 1]["t0"]) / 2
+            x[1] = y[0] = max(x[0], min(mid, y[1]))
+            x[3], y[2] = min(x[3], x[1]), max(y[2], y[0])
+    return out
+
+
+def starts(words, got):
+    """Each word's first sound heard ([sounds of each word] against [(sound, seconds)]): seconds, or None
+    (word_times.py's, the same)."""
+    expected = "".join(words)
+    if not expected or not got:
+        return [None] * len(words)
+    a = edlib.align(expected, "".join(c for c, _ in got), mode="NW", task="path")
+    at = {}  # expected sound -> heard sound
+    i = j = 0
+    num = ""
+    for ch in a["cigar"] or "":
+        if ch.isdigit():
+            num += ch
+            continue
+        n, num = int(num), ""
+        if ch in "=X":
+            for k in range(n):
+                if ch == "=" or i + k not in at:
+                    at[i + k] = j + k
+            i, j = i + n, j + n
+        elif ch == "I":  # an expected sound not heard
+            i += n
+        else:  # "D": a sound heard more (a repeat, a sound between words)
+            j += n
+    out, k = [], 0
+    for w in words:
+        out.append(next((got[at[x]][1] for x in range(k, k + len(w)) if x in at), None))
+        k += len(w)
+    return out
+
+
+def fill(times, end):
+    """Words never heard: between the words around them; then never going back (word_times.py's)."""
+    n = len(times)
+    known = [i for i, t in enumerate(times) if t is not None]
+    if not known:
+        return [round(end * i / max(1, n), 2) for i in range(n)]
+    out = list(times)
+    for i in range(n):
+        if out[i] is not None:
+            continue
+        before = max((k for k in known if k < i), default=None)
+        after = min((k for k in known if k > i), default=None)
+        if before is None:
+            out[i] = times[after] * i / max(1, after)
+        elif after is None:
+            out[i] = times[before] + (end - times[before]) * (i - before) / (n - before)
+        else:
+            out[i] = times[before] + (times[after] - times[before]) * (i - before) / (after - before)
+    for i in range(1, n):
+        out[i] = max(out[i], out[i - 1])
+    return [round(max(0.0, t), 2) for t in out]
+
+
+class Cutter:
+    """One riwayah's text, sounds and streaming model, for cutting its recordings."""
+
+    def __init__(self, riwayah):
+        folder = config.DATA / riwayah.id / "core"
+        quran = json.load(open(folder / "quran.json", encoding="utf-8"))
+        sounds = json.load(open(folder / "sounds.json", encoding="utf-8"))
+        self.words = quran["words"]  # [text, surah, ayah] (ayah 0: a basmala)
+        self.istiadha = " ".join(quran["istiadha"])
+        self.sounds = sounds["words"]  # each word's sounds, one character each
+        self.chars = sounds["chars"]  # the model's sound -> its character
+        self.rec = recognizer(StreamModel(riwayah.stream_dir(), set(self.chars)).dir)
+
+    def heard(self, pcm, after=0.0):
+        """The model's sounds in the audio from `after` seconds on, as (character, seconds)."""
+        s = self.rec.create_stream()
+        s.accept_waveform(SR, pcm)
+        s.accept_waveform(SR, np.zeros(SR // 2, np.float32))  # the last sounds come out too
+        s.input_finished()
+        while self.rec.is_ready(s):
+            self.rec.decode_stream(s)
+        r = self.rec.get_result_all(s)
+        return [(self.chars[t], r.start_time + ts) for t, ts in zip(r.tokens, r.timestamps)
+                if t in self.chars and r.start_time + ts >= after]
+
+    def placed(self, p):
+        w0, w1 = p.get("w0"), p.get("w1")
+        return isinstance(w0, int) and isinstance(w1, int) and 0 <= w0 <= w1 < len(self.words) and w1 - w0 < MAX_WORDS
+
+    def cut(self, rid, meta):
+        """The recording's pieces, kept as FLAC: what each is and when each of its words starts and ends."""
+        import soundfile  # only the worker writes FLAC
+
+        pcm16 = wav_pcm(incoming(rid).read_bytes())
+        pcm = pcm16.astype(np.float32) / 32768
+        seconds = len(pcm) / SR
+        pieces = sorted((p for p in meta["pieces"] if self.placed(p) or p.get("special") in ("istiadha", "basmala")),
+                        key=lambda p: p["t0"])
+        folder = files_of(rid)
+        folder.mkdir(parents=True, exist_ok=True)
+        out = []
+        for p, (a, b, v0, v1) in zip(pieces, spans(pieces, phrases(pcm), seconds)):
+            i, j = round(a * SR), round(b * SR)
+            if j - i < SR // 4:
+                continue
+            n = len(out)
+            soundfile.write(folder / f"{n}.flac", pcm16[i:j], SR, format="FLAC", subtype="PCM_16")
+            piece = {"n": n, "at": round(a, 2), "seconds": round((j - i) / SR, 2), "special": p.get("special"),
+                     "voice": [round(max(0.0, v0 - a), 2), round(min(v1, b) - a, 2)],  # where the voice is in it
+                     "heard": p.get("heard"), "verdicts": p.get("verdicts")}
+            if self.placed(p):
+                words = list(range(p["w0"], p["w1"] + 1))
+                voice_end = min(v1, b) - a
+                # heard with the half second before (silence, or the end of the piece before: its sounds dropped)
+                lead = pcm[max(0, i - round(LEAD_S * SR)):i]
+                lead = np.concatenate([np.zeros(round(LEAD_S * SR) - len(lead), np.float32), lead])
+                got = [(c, t - LEAD_S) for c, t in self.heard(np.concatenate([lead, pcm[i:j]]),
+                                                             after=LEAD_S + max(0.0, v0 - a - 0.1))]
+                begin = fill([None if t is None else max(0.0, t - DELAY)
+                              for t in starts([self.sounds[w] for w in words], got)], voice_end)
+                voice_start = round(max(0.0, v0 - a), 2)
+                if begin and voice_start <= begin[0] < voice_start + 0.6:  # the first word starts with the voice
+                    begin[0] = voice_start
+                ends = begin[1:] + [round(voice_end, 2)]
+                first, last = self.words[words[0]], self.words[words[-1]]
+                piece.update(w0=words[0], w1=words[-1], sura=first[1], ayah0=first[2], ayah1=last[2],
+                             text=" ".join(self.words[w][0] for w in words),
+                             words=[[w, s, max(s, e)] for w, s, e in zip(words, begin, ends)])
+            else:
+                piece.update(text=self.istiadha if p["special"] == "istiadha" else " ".join(
+                    self.words[w][0] for w in range(4)), words=[])
+            out.append(piece)
+        return out, seconds
+
+
+def work_one(cutters):
+    """Cuts the oldest recording waiting, if any (False: none waiting)."""
+    with accounts.pool.connection() as conn:
+        conn.execute(f"update recordings set state = 'failed' where state = 'new' and tries >= {TRIES}")
+        row = conn.execute(f"""update recordings set tries = tries + 1 where id = (
+                                   select id from recordings where state = 'new' and tries < {TRIES}
+                                   order by created limit 1 for update skip locked)
+                               returning id, created, meta""").fetchone()
+    if row is None:
+        return False
+    rid, created, meta = row
+    try:
+        r = meta["riwayah"]
+        if r not in cutters:
+            cutters[r] = Cutter(next(x for x in served() if x.id == r))
+        pieces, seconds = cutters[r].cut(rid, meta)
+    except Exception as e:
+        with accounts.pool.connection() as conn:
+            conn.execute("update recordings set state = 'failed', data = %s where id = %s",
+                         (Jsonb({"error": repr(e)[:1000]}), rid))
+        print(f"recordings: {rid} not cut: {e!r}", flush=True)
+        return True
+    with accounts.pool.connection() as conn:
+        done = conn.execute("update recordings set state = 'done', data = %s where id = %s and state = 'new' returning uid",
+                            (Jsonb({"pieces": pieces}), rid)).fetchone()
+        if done is not None:
+            accounts.log(conn, "recording", rid, {
+                "uid": done[0], "created": created.isoformat(), "seconds": round(seconds, 2), "pieces": pieces,
+                **{k: meta.get(k) for k in ("riwayah", "mode", "app", "tracking", "at", "reader")}})
+    if done is None:  # deleted meanwhile: what was just written goes too
+        remove(rid)
+    else:
+        incoming(rid).unlink(missing_ok=True)
+    return True
+
+
+def work():
+    accounts.open_db()
+    if accounts.pool is None:
+        raise SystemExit("set TALQIN_DATABASE")
+    print("recordings: cutting what comes", flush=True)
+    cutters = {}
+    while True:
+        if not work_one(cutters):
+            time.sleep(3)
+
+
+def report():
+    accounts.open_db()
+    with accounts.pool.connection() as conn:
+        for state, n, hours, readers in conn.execute(
+                """select state, count(*), round((sum(seconds) / 3600)::numeric, 1), count(distinct uid)
+                   from recordings group by state order by state"""):
+            print(f"{state}: {n} recordings, {hours} hours, from {readers} readers")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["work"]:
+        work()
+    elif sys.argv[1:2] == ["report"]:
+        report()
+    elif sys.argv[1:2] == ["retry"]:  # the failed ones again (after a fix)
+        accounts.open_db()
+        with accounts.pool.connection() as conn:
+            print(conn.execute("update recordings set state = 'new', tries = 0 where state = 'failed'").rowcount, "again")
+    else:
+        print(__doc__)

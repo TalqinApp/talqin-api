@@ -1,20 +1,23 @@
 """Each reader's progress, kept for their account: the app's recitations (its statistics), daily wird and memorization
 plans; so it is there again on a new phone, and goes with the account. The reader is known by the Firebase ID token
-of their Google sign-in in the app, checked against Google's public keys: it gives their account's id (uid), and
-nothing else about them is kept (no name, no email).
+of their Google sign-in in the app, checked against Google's public keys: it gives their account's id (uid), name and
+email. The name and email are kept so the staff can see who the readers are (the dashboard reads them from the feed,
+recordings.py).
 
   POST   /v1/me/sessions           recitations (the app's activity.dart lines), each kept once (by its id)
   GET    /v1/me/sessions?after=N   the recitations kept after N (from another phone), and the N to ask from next time
   GET    /v1/me/docs/{kind}        a document (kind: plans, wird) and its version (0: none yet)
   PUT    /v1/me/docs/{kind}        its next version, only over the version the app read (else 409 with the newer one)
   GET    /v1/me                    what is kept: how many recitations, which documents
-  DELETE /v1/me                    everything kept for the account
+  DELETE /v1/me?recordings=keep    everything kept for the account; its shared recordings too, unless "keep" (then
+                                   they stay for training, linked to no one)
 
 Settings: TALQIN_DATABASE (PostgreSQL, like postgresql://talqin:password@db/talqin), FIREBASE_PROJECT (talqin-signin).
 Without TALQIN_DATABASE these answer 503, and the rest of the API works as before.
 
 On the server:  python -m talqin.core.accounts report        readers, and recitations of the last days
-                python -m talqin.core.accounts delete <uid>  a deletion asked for by email (the uid: Firebase console)
+                python -m talqin.core.accounts delete <uid> [--keep-recordings]
+                                                             a deletion asked for by email (the uid: Firebase console)
 """
 import json
 import os
@@ -39,6 +42,16 @@ create table if not exists readers (
   uid text primary key,
   created timestamptz not null default now(),
   seen timestamptz not null default now());
+alter table readers add column if not exists email text;
+alter table readers add column if not exists name text;
+-- what changed, in order, for the dashboard (recordings.py: GET /v1/staff/feed): reader, reader_gone, recording,
+-- recording_gone
+create table if not exists feed (
+  seq bigserial primary key,
+  at timestamptz not null default clock_timestamp(),
+  kind text not null,
+  ref text not null,
+  data jsonb);
 create table if not exists sessions (
   seq bigserial primary key,
   uid text not null references readers on delete cascade,
@@ -56,6 +69,8 @@ create table if not exists docs (
 """
 
 pool = None
+more_schema = []  # other modules' tables (recordings.py), made at the start too
+on_forget = []  # f(conn, uid, keep_recordings): other modules' part of deleting an account (recordings.py)
 _keys = jwt.PyJWKClient(GOOGLE_KEYS, cache_keys=True, lifespan=3600)  # Google's keys, fetched again each hour
 
 
@@ -66,7 +81,8 @@ def open_db():
         return
     pool = ConnectionPool(DATABASE, min_size=1, max_size=8, open=True)
     with pool.connection() as conn:
-        conn.execute(SCHEMA)
+        for schema in [SCHEMA, *more_schema]:
+            conn.execute(schema)
 
 
 def close_db():
@@ -76,6 +92,13 @@ def close_db():
         pool = None
 
 
+def log(conn, kind, ref, data=None):
+    """A change, for the dashboard's feed. One writer at a time until its commit, so the feed's numbers come in the
+    order the changes are committed (the dashboard reads after the last number it has, and must not miss one)."""
+    conn.execute("select pg_advisory_xact_lock(7172)")
+    conn.execute("insert into feed (kind, ref, data) values (%s, %s, %s)", (kind, ref, None if data is None else Jsonb(data)))
+
+
 def signing_key(token):
     """The public key the token says it was signed with (Google's, by its kid)."""
     return _keys.get_signing_key_from_jwt(token).key
@@ -83,6 +106,12 @@ def signing_key(token):
 
 def uid_of(token):
     """The account id in a Firebase ID token for this project; ValueError when it is not one (or no longer valid)."""
+    return claims_of(token)["sub"]
+
+
+def claims_of(token):
+    """What a Firebase ID token for this project says (sub: the account id; name, email: from Google); ValueError
+    when it is not one (or no longer valid)."""
     try:
         claims = jwt.decode(token, signing_key(token), algorithms=["RS256"], audience=PROJECT,
                             issuer=f"https://securetoken.google.com/{PROJECT}", leeway=60,
@@ -91,7 +120,7 @@ def uid_of(token):
         raise ValueError(str(e)) from e
     if not claims["sub"] or claims.get("auth_time", 0) > time.time() + 60:
         raise ValueError("no account in the token")
-    return claims["sub"]
+    return claims
 
 
 def reader(authorization: str = Header(default="")):
@@ -101,11 +130,17 @@ def reader(authorization: str = Header(default="")):
     if not authorization.startswith("Bearer "):
         raise HTTPException(401, "sign in first")
     try:
-        uid = uid_of(authorization[7:])
+        claims = claims_of(authorization[7:])
     except ValueError:
         raise HTTPException(401, "the sign-in is not valid (sign in again)")
+    uid, email, name = claims["sub"], claims.get("email"), claims.get("name")
     with pool.connection() as conn:
-        conn.execute("insert into readers (uid) values (%s) on conflict (uid) do update set seen = now()", (uid,))
+        if conn.execute("select email, name from readers where uid = %s", (uid,)).fetchone() == (email, name):
+            conn.execute("update readers set seen = now() where uid = %s", (uid,))
+        else:  # new, or a new name or email: the dashboard hears of it
+            conn.execute("""insert into readers (uid, email, name) values (%s, %s, %s) on conflict (uid) do update
+                            set email = excluded.email, name = excluded.name, seen = now()""", (uid, email, name))
+            log(conn, "reader", uid, {"email": email, "name": name})
     return uid
 
 
@@ -180,10 +215,21 @@ def me(uid: str = Depends(reader)):
 
 
 @router.delete("")
-def forget(uid: str = Depends(reader)):
-    with pool.connection() as conn:
-        conn.execute("delete from readers where uid = %s", (uid,))  # its recitations and documents with it
+def forget(recordings: str = "delete", uid: str = Depends(reader)):
+    delete_reader(uid, keep_recordings=recordings == "keep")
     return {"deleted": True}
+
+
+def delete_reader(uid, keep_recordings=False):
+    """The account and all kept for it (its recitations and documents go with it); its recordings too, or only
+    unlinked from it (keep_recordings). False when there was no such reader."""
+    with pool.connection() as conn:
+        for f in on_forget:
+            f(conn, uid, keep_recordings)
+        gone = conn.execute("delete from readers where uid = %s", (uid,)).rowcount
+        if gone:
+            log(conn, "reader_gone", uid)
+    return bool(gone)
 
 
 def report():
@@ -201,10 +247,9 @@ def report():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["report"]:
         report()
-    elif sys.argv[1:2] == ["delete"] and len(sys.argv) == 3:
+    elif sys.argv[1:2] == ["delete"] and len(sys.argv) in (3, 4) and sys.argv[3:] in ([], ["--keep-recordings"]):
+        from . import recordings  # noqa: F401 (its part of the deletion)
         open_db()
-        with pool.connection() as conn:
-            gone = conn.execute("delete from readers where uid = %s", (sys.argv[2],)).rowcount
-        print("deleted" if gone else "no such reader")
+        print("deleted" if delete_reader(sys.argv[2], keep_recordings=len(sys.argv) == 4) else "no such reader")
     else:
         print(__doc__)

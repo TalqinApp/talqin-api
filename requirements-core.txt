@@ -7,3 +7,5 @@ sherpa-onnx==2.0.1
 psycopg[binary]  # the readers' progress (accounts.py), in PostgreSQL
 psycopg_pool
 PyJWT[crypto]  # their Google sign-in, checked
+python-multipart  # the recordings they share (recordings.py), sent as a form
+soundfile  # ...kept as FLAC

@@ -11,7 +11,8 @@ Run:  uvicorn talqin.core.app:app   (deploy/README.md; the data from `python -m 
   GET /v1/riwayat/{id}/sounds             the Quran as sounds, for following
   GET /v1/files/stream/{version}/{name}   the streaming model's files (an address never changes: cached for good)
   WS  /v1/riwayat/{id}/recite             one recitation followed here (docs/protocol.md)
-  .../v1/me/...                           each signed-in reader's progress (accounts.py)
+  .../v1/me/...                           each signed-in reader's progress (accounts.py) and shared recordings
+  .../v1/staff/...                        for the dashboard: what changed, the recordings' audio (recordings.py)
 """
 import asyncio
 import json
@@ -29,7 +30,7 @@ from .. import config
 from ..riwayat import served
 from ..stream import StreamModel
 from ..web import allowed, packed, send_packed
-from . import accounts
+from . import accounts, recordings
 from .hearing import recognizer
 from .session import FollowSession
 from .sounds import Sounds, SoundsLocator
@@ -98,6 +99,7 @@ def create_app():
     app.add_middleware(CORSMiddleware, allow_origins=["*"] if "*" in config.ORIGINS else config.ORIGINS,
                        allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["*"])
     app.include_router(accounts.router)
+    app.include_router(recordings.router)
 
     @app.middleware("http")
     async def caching(request, call_next):
