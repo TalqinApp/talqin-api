@@ -13,6 +13,7 @@ Run:  uvicorn talqin.core.app:app   (deploy/README.md; the data from `python -m 
   WS  /v1/riwayat/{id}/recite             one recitation followed here (docs/protocol.md)
   .../v1/me/...                           each signed-in reader's progress (accounts.py) and shared recordings
   .../v1/staff/...                        for the dashboard: what changed, the recordings' audio (recordings.py)
+  PUT /v1/devices/{id}                    each device's following and speed, for statistics (devices.py)
 """
 import asyncio
 import json
@@ -30,7 +31,7 @@ from .. import config
 from ..riwayat import served
 from ..stream import StreamModel
 from ..web import allowed, packed, send_packed
-from . import accounts, recordings
+from . import accounts, devices, recordings
 from .hearing import recognizer
 from .session import FollowSession
 from .sounds import Sounds, SoundsLocator
@@ -100,6 +101,7 @@ def create_app():
                        allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["*"])
     app.include_router(accounts.router)
     app.include_router(recordings.router)
+    app.include_router(devices.router)
 
     @app.middleware("http")
     async def caching(request, call_next):
