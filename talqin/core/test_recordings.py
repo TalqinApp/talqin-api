@@ -96,15 +96,15 @@ def recitation():
     return wav(np.clip(audio, -32768, 32767).astype(np.int16)), pieces, ayahs
 
 
-def meta(pieces):
+def meta(pieces, publish=False):
     return {"riwayah": "warsh", "mode": "follow", "app": "1.1.0", "tracking": "device", "at": "2026-11-07T09:00:00Z",
-            "device": PHONE, "reader": {"sex": "M", "tajweed": "knows"}, "pieces": pieces}
+            "device": PHONE, "publish": publish, "reader": {"sex": "M", "tajweed": "knows"}, "pieces": pieces}
 
 
-def send(client, rid, audio, pieces, headers, guest=None):
+def send(client, rid, audio, pieces, headers, guest=None, publish=False):
     """A reader's recording (with their headers), or a guest's from the install [guest]."""
     address = f"/v1/devices/{guest}/recordings/{rid}" if guest else f"/v1/me/recordings/{rid}"
-    return client.put(address, data={"meta": json.dumps(meta(pieces))},
+    return client.put(address, data={"meta": json.dumps(meta(pieces, publish))},
                       files={"audio": ("r.wav", audio, "audio/wav")}, headers=headers)
 
 
@@ -138,7 +138,7 @@ def test_cut_at_the_pauses_with_each_words_time(client, recitation):
     assert got[0]["data"] == {"name": "Abdullah", "email": "reader@example.com"}
     rec = got[1]["data"]
     assert rec["uid"] == "reader-a" and rec["reader"] == {"sex": "M", "tajweed": "knows"} and rec["mode"] == "follow"
-    assert (rec["guest"], rec["device"]) == (False, PHONE)  # a reader's, from this install
+    assert (rec["guest"], rec["device"], rec["publish"]) == (False, PHONE, False)  # a reader's, from this install
     assert len(rec["pieces"]) == 4
     end = 0
     for p, (at, seconds, words, starts) in zip(rec["pieces"], ayahs):
@@ -183,6 +183,35 @@ def test_deleting_the_account_keeps_or_deletes_its_recordings(client, recitation
     kinds = [(e["kind"], e["ref"]) for e in events(client)]
     assert ("reader_gone", "keeper") in kinds and ("recording_gone", gone) in kinds
     assert kinds.index(("recording_gone", gone)) < kinds.index(("reader_gone", "leaver"))
+
+
+def test_published_only_as_they_agree(client, recitation):
+    audio, pieces, _ = recitation
+    r1, r2, g1 = "1" * 32 + "-0", "2" * 32 + "-0", "3" * 32 + "-0"
+    send(client, r1, audio, pieces, as_("reader-a"), publish=True)
+    send(client, r2, audio, pieces, as_("reader-b"))
+    send(client, g1, audio, pieces, {}, guest=PHONE, publish=True)
+
+    def published():
+        with accounts.pool.connection() as conn:
+            return dict(conn.execute("select id, publish from recordings").fetchall())
+
+    assert published() == {r1: True, r2: False, g1: True}
+    # they change their minds: on all they shared (a guest's from that install)
+    assert client.put("/v1/me/publish", json={"publish": False}, headers=as_("reader-a")).json() == {"updated": 1}
+    assert client.put(f"/v1/devices/{PHONE}/publish", json={"publish": False}).json() == {"updated": 1}
+    assert client.put("/v1/me/publish", json={"publish": True}, headers=as_("reader-b")).json() == {"updated": 1}
+    assert client.put("/v1/me/publish", json={"publish": True}, headers=as_("reader-c")).json() == {"updated": 0}
+    assert published() == {r1: False, r2: True, g1: False}
+    assert client.put("/v1/me/publish", json={"publish": True}).status_code == 401
+    assert client.put("/v1/devices/not-an-id/publish", json={"publish": True}).status_code == 422
+    got = [(e["ref"], e["data"]) for e in events(client) if e["kind"] == "publish"]  # nothing told for reader-c
+    assert got == [("reader-a", {"publish": False}), (PHONE, {"publish": False, "guest": True}),
+                   ("reader-b", {"publish": True})]
+    if (Path(recordings.served()[0].stream_dir()) / "model.int8.onnx").is_file():
+        assert recordings.work_one({})  # cut after the change: the feed tells the choice as it is now
+        rec = next(e["data"] for e in events(client) if e["kind"] == "recording")
+        assert rec["publish"] is False
 
 
 def test_a_guests_recordings(client, recitation, monkeypatch):

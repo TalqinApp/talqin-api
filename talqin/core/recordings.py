@@ -1,5 +1,6 @@
-"""The readers' recitations, shared by their choice, for training Talqin's models (the dashboard's NewRecordings).
-Signed-in readers and guests alike (a guest's are kept under the app's random id for the install, no account).
+"""The readers' recitations, shared by their choice, for training Talqin's models (the dashboard's NewRecordings),
+and published in an open dataset when they agree to that too (publish). Signed-in readers and guests alike (a
+guest's are kept under the app's random id for the install, no account).
 The app asks once whether to share, keeps each recitation, and sends it on Wi-Fi: its audio (16 kHz mono 16-bit WAV,
 at most 12 minutes a part) and the phrases its tracker heard, cut at pauses as the training clips are. Here each
 phrase is cut at the pauses around it (the tracker's loudness rule), kept as FLAC, and given the time of each word
@@ -11,11 +12,13 @@ the stray sound the model writes where its audio starts). The dashboard
   DELETE /v1/me/recordings               all of the reader's recordings, here and (through the feed) in the dashboard
   PUT    /v1/devices/{device}/recordings/{id}   the same from a guest (at most GUEST_PER_HOUR an hour a device)
   DELETE /v1/devices/{device}/recordings        all of a guest's recordings from that install
+  PUT    /v1/me/publish                  {"publish": bool}: may all of the reader's recordings be published
+  PUT    /v1/devices/{device}/publish    the same for a guest's recordings from that install
   GET    /v1/staff/feed?after=N          what changed after N, in order: reader, reader_gone, recording,
-                                         recording_gone (the dashboard's key: TALQIN_STAFF_TOKEN)
+                                         recording_gone, publish (the dashboard's key: TALQIN_STAFF_TOKEN)
   GET    /v1/staff/audio/{id}/{n}.flac   a piece's audio
 
-meta: {"riwayah", "mode", "app", "tracking", "at", "device" (the install's id),
+meta: {"riwayah", "mode", "app", "tracking", "at", "device" (the install's id), "publish" (true: agreed),
        "reader": {"sex", "age", "tajweed"} (what the reader chose to give),
        "pieces": [{"t0", "t1" (seconds in the audio: its first and last sounds heard), "w0", "w1" (its words),
                    "special" (istiadha, basmala), "heard", "verdicts"}]}
@@ -41,6 +44,7 @@ import numpy as np
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
+from pydantic import BaseModel
 
 from .. import config
 from ..riwayat import served
@@ -80,6 +84,7 @@ create index if not exists recordings_new on recordings (created) where state = 
 alter table recordings add column if not exists device text;  -- the install it came from
 alter table recordings add column if not exists guest boolean not null default false;  -- sent with no account
 create index if not exists recordings_device on recordings (device);
+alter table recordings add column if not exists publish boolean not null default false;  -- agreed to an open dataset
 """
 accounts.more_schema.append(SCHEMA)
 
@@ -179,6 +184,7 @@ def _keep(rid, meta, audio, uid, device):
     except ValueError:
         raise HTTPException(422, "meta is not JSON")
     check_meta(m, seconds)
+    publish = m.get("publish") is True
     if uid and isinstance(m.get("device"), str) and DEVICE.match(m["device"]):
         device = m["device"]  # a reader's install, for the statistics
     path = incoming(rid)
@@ -187,8 +193,9 @@ def _keep(rid, meta, audio, uid, device):
     tmp.write_bytes(data)
     tmp.replace(path)
     with accounts.pool.connection() as conn:
-        conn.execute("""insert into recordings (id, uid, device, guest, seconds, meta) values (%s, %s, %s, %s, %s, %s)
-                        on conflict (id) do nothing""", (rid, uid, device, uid is None, seconds, Jsonb(m)))
+        conn.execute("""insert into recordings (id, uid, device, guest, publish, seconds, meta)
+                        values (%s, %s, %s, %s, %s, %s, %s) on conflict (id) do nothing""",
+                     (rid, uid, device, uid is None, publish, seconds, Jsonb(m)))
     return {"kept": True}
 
 
@@ -244,6 +251,42 @@ def forget_guest_recordings(device: str):
 def forget_recordings(uid: str = Depends(accounts.reader)):
     with accounts.pool.connection() as conn:
         return {"deleted": len(delete_of(conn, uid))}
+
+
+def set_publish(conn, publish, uid=None, device=None):
+    """A reader's choice (or a guest install's) to have their recordings published in an open dataset, on all of
+    them, and the dashboard told. Under the feed's lock: a recording being finished (work_one) waits for it, or it
+    for that, so the feed never tells an older choice after a newer one."""
+    conn.execute("select pg_advisory_xact_lock(7172)")
+    if uid:
+        n = conn.execute("update recordings set publish = %s where uid = %s", (publish, uid)).rowcount
+        data, ref = {"publish": publish}, uid
+    else:
+        n = conn.execute("update recordings set publish = %s where device = %s and guest", (publish, device)).rowcount
+        data, ref = {"publish": publish, "guest": True}, device
+    if n:
+        accounts.log(conn, "publish", ref, data)
+    return n
+
+
+class Publish(BaseModel):
+    publish: bool
+
+
+@router.put("/me/publish")
+def put_publish(body: Publish, uid: str = Depends(accounts.reader)):
+    with accounts.pool.connection() as conn:
+        return {"updated": set_publish(conn, body.publish, uid=uid)}
+
+
+@router.put("/devices/{device}/publish")
+def put_guest_publish(device: str, body: Publish):
+    if accounts.pool is None:
+        raise HTTPException(503, "recordings are not kept on this server")
+    if not DEVICE.match(device):
+        raise HTTPException(422, "not a device id")
+    with accounts.pool.connection() as conn:
+        return {"updated": set_publish(conn, body.publish, device=device)}
 
 
 def staff(authorization: str = Header(default="")):
@@ -478,11 +521,12 @@ def work_one(cutters):
         print(f"recordings: {rid} not cut: {e!r}", flush=True)
         return True
     with accounts.pool.connection() as conn:
-        done = conn.execute("update recordings set state = 'done', data = %s where id = %s and state = 'new' returning uid",
-                            (Jsonb({"pieces": pieces}), rid)).fetchone()
+        conn.execute("select pg_advisory_xact_lock(7172)")  # the publish choice read as the feed will tell it
+        done = conn.execute("""update recordings set state = 'done', data = %s where id = %s and state = 'new'
+                               returning uid, publish""", (Jsonb({"pieces": pieces}), rid)).fetchone()
         if done is not None:
             accounts.log(conn, "recording", rid, {
-                "uid": done[0], "guest": guest, "device": device, "created": created.isoformat(),
+                "uid": done[0], "guest": guest, "device": device, "publish": done[1], "created": created.isoformat(),
                 "seconds": round(seconds, 2), "pieces": pieces,
                 **{k: meta.get(k) for k in ("riwayah", "mode", "app", "tracking", "at", "reader")}})
     if done is None:  # deleted meanwhile: what was just written goes too
