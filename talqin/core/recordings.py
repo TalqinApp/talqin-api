@@ -1,4 +1,5 @@
 """The readers' recitations, shared by their choice, for training Talqin's models (the dashboard's NewRecordings).
+Signed-in readers and guests alike (a guest's are kept under the app's random id for the install, no account).
 The app asks once whether to share, keeps each recitation, and sends it on Wi-Fi: its audio (16 kHz mono 16-bit WAV,
 at most 12 minutes a part) and the phrases its tracker heard, cut at pauses as the training clips are. Here each
 phrase is cut at the pauses around it (the tracker's loudness rule), kept as FLAC, and given the time of each word
@@ -8,11 +9,14 @@ the stray sound the model writes where its audio starts). The dashboard
 
   PUT    /v1/me/recordings/{id}          one recitation: form fields `meta` (JSON, below) and `audio` (the WAV)
   DELETE /v1/me/recordings               all of the reader's recordings, here and (through the feed) in the dashboard
+  PUT    /v1/devices/{device}/recordings/{id}   the same from a guest (at most GUEST_PER_HOUR an hour a device)
+  DELETE /v1/devices/{device}/recordings        all of a guest's recordings from that install
   GET    /v1/staff/feed?after=N          what changed after N, in order: reader, reader_gone, recording,
                                          recording_gone (the dashboard's key: TALQIN_STAFF_TOKEN)
   GET    /v1/staff/audio/{id}/{n}.flac   a piece's audio
 
-meta: {"riwayah", "mode", "app", "tracking", "at", "reader": {"sex", "age", "tajweed"} (what the reader chose to give),
+meta: {"riwayah", "mode", "app", "tracking", "at", "device" (the install's id),
+       "reader": {"sex", "age", "tajweed"} (what the reader chose to give),
        "pieces": [{"t0", "t1" (seconds in the audio: its first and last sounds heard), "w0", "w1" (its words),
                    "special" (istiadha, basmala), "heard", "verdicts"}]}
 
@@ -34,7 +38,7 @@ from pathlib import Path
 
 import edlib
 import numpy as np
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
 
@@ -57,6 +61,9 @@ PAD_S = 0.3  # audio kept before the voice starts and after it ends (vad.py)
 DELAY = 0.2  # the model writes a sound about this long after it starts (the first sound after the voice starts:
              # median 0.14 to 0.26 s on 282 ayahs of two reciters)
 LEAD_S = 0.5  # audio heard before a piece: the model writes a stray sound where its audio starts
+DEVICE = re.compile(r"^[0-9a-f]{32}$")  # the app's random id for the install (devices.py)
+GUEST_PER_HOUR = 30  # recordings a guest's install may send in an hour (a reader's: no limit, they are known)
+GUEST_PER_HOUR_ADDRESS = 90  # ...and from one internet address, whatever installs it claims
 
 SCHEMA = """
 create table if not exists recordings (
@@ -70,6 +77,9 @@ create table if not exists recordings (
   data jsonb);
 create index if not exists recordings_uid on recordings (uid);
 create index if not exists recordings_new on recordings (created) where state = 'new';
+alter table recordings add column if not exists device text;  -- the install it came from
+alter table recordings add column if not exists guest boolean not null default false;  -- sent with no account
+create index if not exists recordings_device on recordings (device);
 """
 accounts.more_schema.append(SCHEMA)
 
@@ -92,6 +102,15 @@ def remove(rid):
 def delete_of(conn, uid):
     """All of a reader's recordings: their rows and files, and the dashboard told (the feed)."""
     ids = [rid for (rid,) in conn.execute("delete from recordings where uid = %s returning id", (uid,))]
+    for rid in ids:
+        accounts.log(conn, "recording_gone", rid)
+        remove(rid)
+    return ids
+
+
+def delete_guest(conn, device):
+    """All of a guest's recordings from one install (not those it sent signed in)."""
+    ids = [rid for (rid,) in conn.execute("delete from recordings where device = %s and guest returning id", (device,))]
     for rid in ids:
         accounts.log(conn, "recording_gone", rid)
         remove(rid)
@@ -138,14 +157,14 @@ def check_meta(meta, seconds):
             bad("a piece's words are not word numbers")
 
 
-@router.put("/me/recordings/{rid}")
-def put_recording(rid: str, meta: str = Form(...), audio: UploadFile = File(...), uid: str = Depends(accounts.reader)):
+def _keep(rid, meta, audio, uid, device):
+    """One recitation, kept to be cut (by a reader [uid], or a guest's install [device] when uid is None)."""
     if not ID.match(rid):
         raise HTTPException(422, "not a recording id")
     with accounts.pool.connection() as conn:
-        row = conn.execute("select uid from recordings where id = %s", (rid,)).fetchone()
-    if row is not None:  # sent before (the answer was lost): kept once
-        if row[0] != uid:
+        row = conn.execute("select uid, device, guest from recordings where id = %s", (rid,)).fetchone()
+    if row is not None:  # sent before (the answer was lost): kept once, for whoever sent it
+        if (row[0] != uid) if uid else (not row[2] or row[1] != device):
             raise HTTPException(409, "the id is taken")
         return {"kept": True}
     data = audio.file.read(MAX_BYTES + 1)
@@ -160,15 +179,65 @@ def put_recording(rid: str, meta: str = Form(...), audio: UploadFile = File(...)
     except ValueError:
         raise HTTPException(422, "meta is not JSON")
     check_meta(m, seconds)
+    if uid and isinstance(m.get("device"), str) and DEVICE.match(m["device"]):
+        device = m["device"]  # a reader's install, for the statistics
     path = incoming(rid)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".{os.getpid()}.part")
     tmp.write_bytes(data)
     tmp.replace(path)
     with accounts.pool.connection() as conn:
-        conn.execute("insert into recordings (id, uid, seconds, meta) values (%s, %s, %s, %s) on conflict (id) do nothing",
-                     (rid, uid, seconds, Jsonb(m)))
+        conn.execute("""insert into recordings (id, uid, device, guest, seconds, meta) values (%s, %s, %s, %s, %s, %s)
+                        on conflict (id) do nothing""", (rid, uid, device, uid is None, seconds, Jsonb(m)))
     return {"kept": True}
+
+
+@router.put("/me/recordings/{rid}")
+def put_recording(rid: str, meta: str = Form(...), audio: UploadFile = File(...), uid: str = Depends(accounts.reader)):
+    return _keep(rid, meta, audio, uid, None)
+
+
+_recent = {}  # an internet address -> when its guest recordings came this hour (each API process its own)
+
+
+def _address(request):
+    """The guest's internet address: nginx's X-Real-IP (nginx writes it over the client's own; core listens only to
+    nginx). Not X-Forwarded-For's first address, which the client can write."""
+    return request.headers.get("x-real-ip") or (request.client.host if request.client else "")
+
+
+def _from_too_often(address):
+    now = time.monotonic()
+    times = [t for t in _recent.get(address, ()) if now - t < 3600]
+    if len(times) >= GUEST_PER_HOUR_ADDRESS:
+        _recent[address] = times
+        return True
+    _recent[address] = [*times, now]
+    return False
+
+
+@router.put("/devices/{device}/recordings/{rid}")
+def put_guest_recording(device: str, rid: str, request: Request, meta: str = Form(...), audio: UploadFile = File(...)):
+    if accounts.pool is None:
+        raise HTTPException(503, "recordings are not kept on this server")
+    if not DEVICE.match(device):
+        raise HTTPException(422, "not a device id")
+    with accounts.pool.connection() as conn:
+        recent = conn.execute("select count(*) from recordings where device = %s and created > now() - interval '1 hour'",
+                              (device,)).fetchone()[0]
+    if recent >= GUEST_PER_HOUR or _from_too_often(_address(request)):
+        raise HTTPException(429, "too many recordings this hour")
+    return _keep(rid, meta, audio, None, device)
+
+
+@router.delete("/devices/{device}/recordings")
+def forget_guest_recordings(device: str):
+    if accounts.pool is None:
+        raise HTTPException(503, "recordings are not kept on this server")
+    if not DEVICE.match(device):
+        raise HTTPException(422, "not a device id")
+    with accounts.pool.connection() as conn:
+        return {"deleted": len(delete_guest(conn, device))}
 
 
 @router.delete("/me/recordings")
@@ -393,10 +462,10 @@ def work_one(cutters):
         row = conn.execute(f"""update recordings set tries = tries + 1 where id = (
                                    select id from recordings where state = 'new' and tries < {TRIES}
                                    order by created limit 1 for update skip locked)
-                               returning id, created, meta""").fetchone()
+                               returning id, created, meta, device, guest""").fetchone()
     if row is None:
         return False
-    rid, created, meta = row
+    rid, created, meta, device, guest = row
     try:
         r = meta["riwayah"]
         if r not in cutters:
@@ -413,7 +482,8 @@ def work_one(cutters):
                             (Jsonb({"pieces": pieces}), rid)).fetchone()
         if done is not None:
             accounts.log(conn, "recording", rid, {
-                "uid": done[0], "created": created.isoformat(), "seconds": round(seconds, 2), "pieces": pieces,
+                "uid": done[0], "guest": guest, "device": device, "created": created.isoformat(),
+                "seconds": round(seconds, 2), "pieces": pieces,
                 **{k: meta.get(k) for k in ("riwayah", "mode", "app", "tracking", "at", "reader")}})
     if done is None:  # deleted meanwhile: what was just written goes too
         remove(rid)

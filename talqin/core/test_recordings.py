@@ -1,6 +1,7 @@
 """The shared recordings (recordings.py), on a real PostgreSQL and the real streaming model: kept once and only for
-their reader, cut at the pauses with each word's time (checked against the reciter's own word times), read by the
-dashboard through the feed with its key only, and deleted or only unlinked as the reader asks.
+their reader (or a guest's install, a few an hour), cut at the pauses with each word's time (checked against the
+reciter's own word times), read by the dashboard through the feed with its key only, and deleted or only unlinked as
+the reader asks.
 
 Run (the database as for test_accounts.py; a reciter's ayah files and word times from cut_ayahs.py and word_times.py):
   TALQIN_TEST_DATABASE=postgresql://talqin:test@127.0.0.1:55432/talqin \
@@ -30,6 +31,7 @@ RECITER = os.environ.get("TALQIN_TEST_RECITER")
 STAFF = {"Authorization": "Bearer staff-key-of-the-test"}
 SR = 16000
 RID = "0123456789abcdef0123456789abcdef-0"
+PHONE, OTHER = "c" * 32, "d" * 32  # two installs' ids
 
 
 def wav(pcm16):
@@ -96,11 +98,13 @@ def recitation():
 
 def meta(pieces):
     return {"riwayah": "warsh", "mode": "follow", "app": "1.1.0", "tracking": "device", "at": "2026-11-07T09:00:00Z",
-            "reader": {"sex": "M", "tajweed": "knows"}, "pieces": pieces}
+            "device": PHONE, "reader": {"sex": "M", "tajweed": "knows"}, "pieces": pieces}
 
 
-def send(client, rid, audio, pieces, headers):
-    return client.put(f"/v1/me/recordings/{rid}", data={"meta": json.dumps(meta(pieces))},
+def send(client, rid, audio, pieces, headers, guest=None):
+    """A reader's recording (with their headers), or a guest's from the install [guest]."""
+    address = f"/v1/devices/{guest}/recordings/{rid}" if guest else f"/v1/me/recordings/{rid}"
+    return client.put(address, data={"meta": json.dumps(meta(pieces))},
                       files={"audio": ("r.wav", audio, "audio/wav")}, headers=headers)
 
 
@@ -134,6 +138,7 @@ def test_cut_at_the_pauses_with_each_words_time(client, recitation):
     assert got[0]["data"] == {"name": "Abdullah", "email": "reader@example.com"}
     rec = got[1]["data"]
     assert rec["uid"] == "reader-a" and rec["reader"] == {"sex": "M", "tajweed": "knows"} and rec["mode"] == "follow"
+    assert (rec["guest"], rec["device"]) == (False, PHONE)  # a reader's, from this install
     assert len(rec["pieces"]) == 4
     end = 0
     for p, (at, seconds, words, starts) in zip(rec["pieces"], ayahs):
@@ -178,3 +183,37 @@ def test_deleting_the_account_keeps_or_deletes_its_recordings(client, recitation
     kinds = [(e["kind"], e["ref"]) for e in events(client)]
     assert ("reader_gone", "keeper") in kinds and ("recording_gone", gone) in kinds
     assert kinds.index(("recording_gone", gone)) < kinds.index(("reader_gone", "leaver"))
+
+
+def test_a_guests_recordings(client, recitation, monkeypatch):
+    audio, pieces, _ = recitation
+    g1, g2, mine = "e" * 32 + "-0", "e" * 32 + "-1", "f" * 32 + "-0"
+    assert send(client, g1, audio, pieces, {}, guest=PHONE).json() == {"kept": True}  # no account
+    assert send(client, g1, audio, pieces, {}, guest=PHONE).json() == {"kept": True}  # sent again: kept once
+    assert send(client, g1, audio, pieces, {}, guest=OTHER).status_code == 409  # another install's id
+    assert send(client, g1, audio, pieces, as_("reader-a")).status_code == 409  # nor a reader's
+    assert send(client, g1, audio, pieces, {}, guest="not-an-id").status_code == 422
+    monkeypatch.setattr(recordings, "GUEST_PER_HOUR", 1)
+    assert send(client, g2, audio, pieces, {}, guest=PHONE).status_code == 429  # a second one this hour
+    monkeypatch.setattr(recordings, "GUEST_PER_HOUR", 30)
+    assert send(client, g2, audio, pieces, {}, guest=PHONE).json() == {"kept": True}
+    send(client, mine, audio, pieces, as_("reader-a"))  # signed in on the same install later
+    with accounts.pool.connection() as conn:
+        rows = conn.execute("select id, uid, device, guest from recordings order by id").fetchall()
+    assert rows == [(g1, None, PHONE, True), (g2, None, PHONE, True), (mine, "reader-a", PHONE, False)]
+    # the guest deletes what they shared from this install: their own only, not what they sent signed in
+    assert client.delete(f"/v1/devices/{PHONE}/recordings").json() == {"deleted": 2}
+    with accounts.pool.connection() as conn:
+        assert conn.execute("select id from recordings").fetchall() == [(mine,)]
+    assert not recordings.incoming(g1).exists() and recordings.incoming(mine).exists()
+    assert [e["ref"] for e in events(client) if e["kind"] == "recording_gone"] == [g1, g2]
+    # and a few an hour from one internet address, whatever installs it claims (the address nginx saw, not one the
+    # client wrote itself)
+    recordings._recent.clear()
+    monkeypatch.setattr(recordings, "GUEST_PER_HOUR_ADDRESS", 1)
+    there, elsewhere = {"X-Real-IP": "203.0.113.5"}, {"X-Real-IP": "203.0.113.6"}
+    assert send(client, "d" * 32 + "-0", audio, pieces, there, guest=OTHER).json() == {"kept": True}
+    faked = {**there, "X-Forwarded-For": "198.51.100.9"}
+    assert send(client, "d" * 32 + "-1", audio, pieces, faked, guest="a" * 32).status_code == 429
+    assert send(client, "d" * 32 + "-2", audio, pieces, elsewhere, guest="a" * 32).json() == {"kept": True}
+

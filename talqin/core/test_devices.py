@@ -52,14 +52,16 @@ def test_kept_once_and_linked_only_by_a_valid_sign_in(client):
 
 
 def test_the_dashboard_reads_totals_and_a_readers_devices(client):
-    client.put(f"/v1/devices/{PHONE}", json=device(on_device=5, on_server=1), headers=as_("reader-a"))
+    client.put(f"/v1/devices/{PHONE}", json=device(on_device=5, on_server=1, seconds=600), headers=as_("reader-a"))
     client.put(f"/v1/devices/{BROWSER}", json=device(platform="web", model="firefox", ear="slow", speed=1.2,
-                                                     on_server=4))
+                                                     on_server=4, seconds=300))  # a guest's
     assert client.get("/v1/staff/devices/stats").status_code == 401
     got = {p["platform"]: p for p in client.get("/v1/staff/devices/stats", headers=STAFF).json()["platforms"]}
     assert (got["android"]["devices"], got["android"]["follow_on_device"], got["android"]["median_speed"]) == (1, 1, 12.5)
     assert (got["android"]["recitations_on_device"], got["android"]["recitations_on_server"]) == (5, 1)
     assert (got["web"]["too_slow"], got["web"]["recitations_on_server"]) == (1, 4)
+    assert (got["android"]["guests"], got["android"]["minutes"], got["web"]["guests"], got["web"]["guest_minutes"]) == (
+        0, 10, 1, 5)
     assert client.get("/v1/staff/devices/stats", headers=STAFF).json()["too_slow"] == [
         {"model": "firefox", "platform": "web", "devices": 1, "speed": 1.2}]
     mine = client.get("/v1/staff/devices?uid=reader-a,reader-b", headers=STAFF).json()["devices"]
