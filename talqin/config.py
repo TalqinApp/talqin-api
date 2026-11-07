@@ -11,7 +11,7 @@ INT8 = os.environ.get("INT8") == "1"  # the judging model compressed to 8 bits, 
 RIWAYAT = [r.strip() for r in os.environ.get("TALQIN_RIWAYAT", "warsh").split(",") if r.strip()]
 # Web pages at other addresses allowed to call the API (TALQIN_ORIGINS=https://talqin.app,https://...; "*": any page).
 # A page at the API's own address (behind the same proxy) is always allowed, and so is an app (no browser). The
-# default lets talqin-web's `npm run dev` call an API running on this computer.
+# default lets a web page on this computer's port 5173 call an API running here.
 ORIGINS = [o.strip().rstrip("/") for o in
            os.environ.get("TALQIN_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if o.strip()]
 

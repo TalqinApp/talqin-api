@@ -1,4 +1,4 @@
-// The streaming model through sherpa-onnx's WebAssembly runtime (talqin-web: public/sherpa-onnx): audio in, the sounds it
+// The streaming model through sherpa-onnx's WebAssembly runtime (talqin-mobile: web/ear/sherpa-onnx): audio in, the sounds it
 // heard out, each with its time in the recording. It hears 0.32 s slices and writes a sound about 0.3-0.5 s after
 // it is said.
 import type { Sounds } from './sounds'

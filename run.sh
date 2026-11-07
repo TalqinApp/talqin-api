@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the Talqin API on http://localhost:8000 (its addresses at /docs). The web page is talqin-web, run apart.
+# Starts the Talqin API on http://localhost:8000 (its addresses at /docs). The app (talqin-mobile, also web.talqin.app) runs apart.
 # Run it from the Python environment that has the requirements installed (see README.md).
 #   ./run.sh                            the default model (models/talqin_model_v1_0)
 #   ./run.sh /path/to/model             another model folder

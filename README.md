@@ -9,7 +9,7 @@ It runs the Talqin models and adds what is needed around them: pause detection, 
 Talqin is three repos:
 
 - **talqin-api** (this one): the engine and the API, in Python, plus the on-device following: `@talqin/tracker` (`packages/tracker`, TypeScript, for the web page) and its Dart copy `talqin_tracker` (`packages/tracker_dart`, for the app).
-- **talqin-web**: the web page; it calls this API.
+- **talqin-mobile**: the app, on phones and at web.talqin.app; it calls this API.
 - **talqin-mobile**: the phone app.
 
 ## Two servers
@@ -79,7 +79,7 @@ Talqin is three repos:
    ./run.sh
    ```
 
-   The API answers at http://localhost:8000, and lists its addresses at http://localhost:8000/docs. For the page, run talqin-web (see its README).
+   The API answers at http://localhost:8000, and lists its addresses at http://localhost:8000/docs. For the app, run talqin-mobile with this address (see its README).
 
 The first start takes a few minutes: it builds the Quran index (`data/warsh/index.json`). Later starts take a few seconds.
 
@@ -173,7 +173,7 @@ Every message is described in `docs/protocol.md`, and FastAPI shows the addresse
 By default only the computer that runs it can reach the API. Start it with `./run.sh --network` to open it to the other devices on your network too. It prints its address there, like http://192.168.1.100:8000.
 
 - The firewall must let port 8000 in. With ufw on Linux: `sudo ufw allow 8000/tcp`.
-- The page or the app on another device needs the API's address (talqin-web: `VITE_API_URL`), and a web page at another address needs `TALQIN_ORIGINS` here.
+- The app on another device needs the API's address (talqin-mobile: `--dart-define=TALQIN_API=...`), and a web page at another address needs `TALQIN_ORIGINS` here.
 - Browsers allow the microphone only on https, or on the computer itself (localhost). For the microphone on other devices, put the page and the API behind a reverse proxy that serves them over https (for example Nginx Proxy Manager or Caddy), with WebSocket support turned on.
 - There is no login: anyone who can reach this computer on port 8000 can use the API. Use it on a network you trust, or through a VPN.
 
@@ -194,7 +194,7 @@ With the GPU, verdicts come about a second after each pause. With the CPU only, 
 - In a first test with 2 CPU threads, it was about 1.2 times faster (a 10.5 second clip in 4.0 s instead of 5.0 s).
 - Its accuracy is still being measured on the test reciters, so it may flag a few more words than the full model.
 
-`GET /v1/riwayat/{id}` says `"int8": true` then (talqin-web shows "CPU · int8" next to the model name).
+`GET /v1/riwayat/{id}` says `"int8": true` then.
 
 ## Following on the device
 

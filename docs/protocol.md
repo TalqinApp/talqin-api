@@ -1,6 +1,6 @@
 # The Talqin API
 
-What a client (talqin-web, talqin-mobile) sends and receives. FastAPI also shows the plain addresses at `/docs`. The
+What a client (talqin-mobile, on phones and at web.talqin.app) sends and receives. FastAPI also shows the plain addresses at `/docs`. The
 TypeScript types of all of it are in `packages/tracker/src/protocol.ts` (`@talqin/tracker`).
 
 A riwayah is named by its id: `warsh` for now (see `talqin/riwayat/`).

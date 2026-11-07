@@ -4,7 +4,7 @@ It follows the reciter and finds the ayah there, so the server's model only judg
 pauses (reciting from memory), and is not needed at all to follow or find. It writes the same sounds as the server's
 model; it hears them less exactly, enough to follow but not to judge. The server only hands out its files and the
 Quran as sounds (/v1/riwayat/{id}/sounds); the clients do the rest (@talqin/tracker in packages/tracker, used by
-talqin-web and talqin-mobile). Without the model, everything runs on the server as before.
+talqin-mobile, on phones and in the browser). Without the model, everything runs on the server as before.
 
 Setting: the riwayah's streaming model folder (config.py: STREAM_MODEL_DIR, ./run.sh --stream <folder>), with
 model.int8.onnx and tokens.txt (an icefall streaming Zipformer CTC exported for sherpa-onnx). Default for Warsh:

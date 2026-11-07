@@ -1,4 +1,4 @@
-"""The web server of the Talqin API (routes.py). The web page is talqin-web, served apart.
+"""The web server of the Talqin API (routes.py). The app (talqin-mobile, also web.talqin.app) runs apart.
 
 Run:  ./run.sh   (README.md); the API's own page at /docs, the WebSocket messages in docs/protocol.md.
 """
