@@ -19,7 +19,7 @@ the stray sound the model writes where its audio starts). The dashboard
   GET    /v1/staff/audio/{id}/{n}.flac   a piece's audio
 
 meta: {"riwayah", "mode", "app", "tracking", "at", "device" (the install's id), "publish" (true: agreed),
-       "reader": {"sex", "age", "tajweed"} (what the reader chose to give),
+       "reader": {"sex", "age", "tajweed", "country"} (what the reader chose to give; country: an ISO code),
        "pieces": [{"t0", "t1" (seconds in the audio: its first and last sounds heard), "w0", "w1" (its words),
                    "special" (istiadha, basmala), "heard", "verdicts"}]}
 
