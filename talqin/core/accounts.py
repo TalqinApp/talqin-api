@@ -6,7 +6,7 @@ recordings.py).
 
   POST   /v1/me/sessions           recitations (the app's activity.dart lines), each kept once (by its id)
   GET    /v1/me/sessions?after=N   the recitations kept after N (from another phone), and the N to ask from next time
-  GET    /v1/me/docs/{kind}        a document (kind: plans, wird) and its version (0: none yet)
+  GET    /v1/me/docs/{kind}        a document (kind: plans, wird, bookmarks) and its version (0: none yet)
   PUT    /v1/me/docs/{kind}        its next version, only over the version the app read (else 409 with the newer one)
   GET    /v1/me                    what is kept: how many recitations, which documents
   DELETE /v1/me?recordings=keep    everything kept for the account; its shared recordings too, unless "keep" (then
@@ -33,7 +33,7 @@ from pydantic import BaseModel
 DATABASE = os.environ.get("TALQIN_DATABASE", "")
 PROJECT = os.environ.get("FIREBASE_PROJECT", "talqin-signin")
 GOOGLE_KEYS = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
-KINDS = {"plans", "wird"}
+KINDS = {"plans", "wird", "bookmarks"}
 MAX_SESSIONS = 1000  # in one request
 MAX_DOC = 2_000_000  # bytes of a document's JSON
 

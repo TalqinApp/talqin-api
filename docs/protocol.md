@@ -38,7 +38,7 @@ keeps only the account's id (uid). 401: no valid sign-in; 503: this server keeps
 |---|---|
 | `POST /v1/me/sessions` | `{sessions: [...]}`: recitations (the app's `activity.dart` lines, `{id, day, at, r, m, s, w}`), each kept once by its `id`; at most 1000 a time |
 | `GET /v1/me/sessions?after=N` | `{sessions, after, more}`: the recitations kept after `N` (0: all), `after` to ask from next time |
-| `GET /v1/me/docs/{kind}` | `{version, data}` (`kind`: `plans` or `wird`; version 0 and data null: none yet) |
+| `GET /v1/me/docs/{kind}` | `{version, data}` (`kind`: `plans`, `wird` or `bookmarks`; version 0 and data null: none yet) |
 | `PUT /v1/me/docs/{kind}` | `{version, data}`: the next version, written only over `version` (the one read); else 409 with `detail: {version, data}`, the newer one to merge |
 | `GET /v1/me` | `{sessions, docs}`: how many recitations, which documents |
 | `DELETE /v1/me` | Everything kept for the account (the app asks first when the reader deletes it) |

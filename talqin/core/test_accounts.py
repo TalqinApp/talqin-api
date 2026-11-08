@@ -95,6 +95,8 @@ def test_a_document_only_over_the_version_read(client):
     assert client.put("/v1/me/docs/plans", json={"version": 1, "data": {"plans": [1, 2]}}, headers=a).json() == {"version": 2}
     assert client.get("/v1/me/docs/plans", headers=a).json() == {"version": 2, "data": {"plans": [1, 2]}}
     assert client.get("/v1/me/docs/wird", headers=a).json()["version"] == 0  # each kind apart
+    assert client.put("/v1/me/docs/bookmarks", json={"version": 0, "data": {"marks": []}}, headers=a).json() == {"version": 1}
+    assert client.get("/v1/me/docs/notes", headers=a).status_code == 404  # only the kinds the app keeps
     assert client.get("/v1/me/docs/other", headers=a).status_code == 404
 
 
