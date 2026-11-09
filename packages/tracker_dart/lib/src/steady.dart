@@ -3,7 +3,9 @@
 // start the same, and the end of a word is sometimes heard again. Shown as it comes, the marker jumps to the alike
 // place and back, and the page with it. So the marker steps on at once, but goes back or jumps only when the tracker
 // says so twice, and far ahead only once the next phrase reads on from there. On 8 recorded recitations it went back
-// 321 times; now 25, each where the reciter went back to repeat (where the words said are known).
+// 321 times; now 25, each where the reciter went back to repeat (where the words said are known). Words heard that read
+// on from the marker are never a jump, however many: the marker catches up at once (it had fallen behind, the place
+// unsure for a while), rather than waiting for the next phrase.
 import 'dart:math' as math;
 
 import 'protocol.dart';
@@ -37,21 +39,26 @@ class Steady {
   static const _near = 2; // a second update agrees with the first when this close to it, or a few words on
   static const _far = 12; // this far past the furthest word reached: a jump that also needs the next phrase
   static const _past = 30; // a phrase placed while the marker is up to this far past its end leaves the marker there
+  static const _readOn = 6; // a jump far ahead said four times, its words this many on from the first: the reciter
+  // reads on there (alike ayahs start alike for a few words, then part)
 
   int? _top; // the furthest word the marker reached
   _Jump? _jump; // a move the tracker said once
+  (int, int, int)? _farPhrase; // a phrase placed far ahead (w0, w1, phrases ended then), until the next reads on
   int _phrases = 0; // phrases ended so far
 
   /// A new recitation, or the reciter tapped a word.
   void reset() {
     _top = null;
     _jump = null;
+    _farPhrase = null;
     _phrases = 0;
   }
 
   /// The marker moved to word w (here, or from outside: the server's phrase far from the device's marker).
   void moved(int w) {
     _jump = null;
+    _farPhrase = null;
     _top = math.max(_top ?? w, w);
   }
 
@@ -72,7 +79,7 @@ class Steady {
         final shown = last != null && next - last > 0 && next - last <= 2;
         return (shown ? Marker(m.current, next, before: m.before) : m, const []);
       case Piece(w1: final w1?) when msg.w0 != null && msg.words != null:
-        final to = _placed(m.on, w1, found: msg.found == true);
+        final to = _placed(m.on, msg.w0!, w1, found: msg.found == true);
         return (to != null ? Marker(to, null) : m, const []);
       case Piece():
         ended();
@@ -102,13 +109,33 @@ class Steady {
       _jump = null;
       return (null, now);
     }
-    if (said == null) return (null, const []);
+    // the words just said read on from the marker (it had fallen behind): there at once, however far
+    if (said != null && said.$1 <= at + 1 && word > at) {
+      moved(word);
+      return (word, now);
+    }
+    // ...or, in the next phrase, from a phrase placed far ahead: the reciter is there
+    final f = _farPhrase;
+    if (said != null && f != null && _phrases > f.$3 && said.$1 >= f.$1 - _near && said.$1 <= f.$2 + 1 && word >= f.$2) {
+      moved(word);
+      return (word, now);
+    }
+    if (said == null) {
+      // not sure, but back where the marker had already got to (it went back for an alike phrase): there again
+      final top = _top;
+      if (top != null && at < top - _back && word >= top - _back && word <= top + _on) {
+        moved(word);
+        return (word, const []);
+      }
+      return (null, const []);
+    }
     final j = _jump;
     if (j != null && _agrees(word)) {
       j.w = word;
       j.n++;
       j.said.add(said);
-      if (j.n >= 2 && (!j.far || _phrases > j.since)) {
+      // far: once the next phrase reads on from there, or the reciter clearly reads on there in this one
+      if (j.n >= 2 && (!j.far || _phrases > j.since || (j.n >= 4 && j.w - j.first >= _readOn))) {
         moved(word);
         return (word, j.said);
       }
@@ -118,10 +145,10 @@ class Steady {
     return (null, const []);
   }
 
-  /// A phrase ended, placed up to word [w1], with the marker on word [at]. Returns the word the marker goes to (null:
-  /// it stays). The phrase is placed after the voice comes back, a long one later still: a marker already a little
-  /// past its end stays there.
-  int? _placed(int? at, int w1, {bool found = false}) {
+  /// A phrase ended, placed at words [w0]..[w1], with the marker on word [at]. Returns the word the marker goes to
+  /// (null: it stays). The phrase is placed after the voice comes back, a long one later still: a marker already a
+  /// little past its end stays there. One that reads on from the marker is not a jump: the marker goes to its end.
+  int? _placed(int? at, int w0, int w1, {bool found = false}) {
     ended();
     if (at == null || found || at == w1) {
       moved(w1);
@@ -131,8 +158,13 @@ class Steady {
       _jump = null;
       return null;
     }
+    if (w0 <= at + 1 && w1 > at) {
+      moved(w1);
+      return w1;
+    }
     if (_isFar(at, w1)) {
       _jump = _Jump(w1, said: [], far: true, since: _phrases - 1); // the next phrase must read on from it
+      _farPhrase = (w0, w1, _phrases - 1);
       return null;
     }
     moved(w1);
@@ -143,16 +175,18 @@ class Steady {
 
   bool _agrees(int w) {
     final j = _jump;
-    return j != null && w - j.w >= -_near && w - j.w <= _on;
+    // after a phrase placed far, the first words heard of the next one may already be a few on
+    return j != null && w - j.w >= -_near && w - j.w <= (j.said.isNotEmpty ? _on : 2 * _on);
   }
 }
 
 class _Jump {
   int w; // where the marker would go
+  final int first; // ...where it was first said
   int n = 1; // updates that said so
   final List<(int, int)> said; // their words said, shown once the marker goes there
   final bool far;
   final int since; // phrases ended when it was first said
 
-  _Jump(this.w, {required this.said, required this.far, required this.since});
+  _Jump(this.w, {required this.said, required this.far, required this.since}) : first = w;
 }

@@ -9,6 +9,9 @@ import 'sounds.dart';
 
 const int back = 600; // follow window, in sounds around where the reciter was (about 80 words each way)
 const int fwd = 600;
+const int backBy = 2; // going back must fit better than reading on by more than this many sounds (or a tenth)
+const int skipSounds = 4; // words left out of a phrase count as skipped from this many sounds unheard (one short
+// word unheard is as often the model's miss)
 
 /// score: 1 - edit distance per heard sound; maybe: when other places nearby fit as well (follow), the last word at
 /// each of them, nearest first (empty when the place is sure).
@@ -138,7 +141,10 @@ class Locator {
     final forward = fs < hi - q.length ~/ 2 ? _hw(query, fs, hi) : full;
     // Same end but a better start: the reciter went back a word or two after the pause.
     final goBack = full.$2[0].end == forward.$2[0].end && full.$1 < forward.$1;
-    var (d, locs) = forward.$1 <= full.$1 + 0.1 * q.length && !goBack ? forward : full;
+    // Going back only when it fits clearly better: by more than a tenth of the sounds, and more than backBy (the first
+    // sounds of a phrase are said as after a stop, أَلَا where the index reads on وَلَا, which is how the ayah before
+    // begins)
+    var (d, locs) = forward.$1 <= full.$1 + math.max(backBy, 0.1 * q.length) && !goBack ? forward : full;
     if (d == full.$1) locs = full.$2;
     (int, int) near(Loc loc) =>
         (math.max(math.max(loc.start! - pos, pos - 1 - loc.end), 0), loc.start! < pos ? 1 : 0); // reading on first
@@ -155,6 +161,65 @@ class Locator {
     final place = words(q, best.start!, best.end);
     place.maybe = ends.length > 1 ? [for (final e in ends.take(3)) e ?? -1] : const [];
     return place;
+  }
+
+  /// The words of w0..w1 that q leaves out, in runs of at least [skipSounds] sounds: words skipped. A word is left out
+  /// when taking it out of the words lets q fit them better by (nearly) all its sounds: the best alignment needs at most
+  /// one in eight of them (whichever of several equally good paths edlib takes, as when two words end alike: إِنَّهُمْ
+  /// هُمُ). A run is checked whole the same way, its ends that do not hold left out of it. (On the model's predictions
+  /// of 3,631 reviewed clips: no word wrongly skipped; one word taken out of a phrase found 59% of the time, the others
+  /// mixed up with the words around it.)
+  List<int> skipped(Uint8List q, int w0, int w1) {
+    final wordStart = s.wordStart, wordLen = s.wordLen;
+    final base = wordStart[w0];
+    final t = Uint8List.sublistView(s.stream, base, wordStart[w1] + wordLen[w1]);
+    final d = fit(q, t).$1;
+    // twice the sounds of words a..b the best alignment needs
+    int needed2(int a, int b) {
+      final x = wordStart[a] - base, y = wordStart[b] + wordLen[b] - base;
+      final u = Uint8List(t.length - (y - x))
+        ..setRange(0, x, t)
+        ..setRange(x, t.length - (y - x), t, y);
+      return fit(q, u).$1 + (y - x) - d;
+    }
+
+    final need = <int, int>{}; // each word's own, for the runs
+    final out = <int>[];
+    var run = <int>[];
+    void done() {
+      // a run checked whole: while it does not hold, the end the alignment needs more goes (the last on a tie)
+      while (run.isNotEmpty) {
+        var n = 0;
+        for (final w in run) {
+          n += wordLen[w];
+        }
+        if (n < skipSounds) break;
+        if (needed2(run.first, run.last) <= 2 * (n >> 3)) {
+          out.addAll(run);
+          break;
+        }
+        if (need[run.first]! > need[run.last]!) {
+          run.removeAt(0);
+        } else {
+          run.removeLast();
+        }
+      }
+      run = [];
+    }
+
+    for (var w = w0; w <= w1; w++) {
+      if (wordLen[w] > 0) {
+        final nd = needed2(w, w);
+        need[w] = nd;
+        if (nd <= 2 * (wordLen[w] >> 3)) {
+          run.add(w);
+          continue;
+        }
+      }
+      done();
+    }
+    done();
+    return out;
   }
 
   /// Is the best candidate a clear answer: a long enough piece and a good fit with nothing close, or a long piece heard

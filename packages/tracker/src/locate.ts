@@ -5,6 +5,9 @@ import type { Sounds } from './sounds'
 
 export const BACK = 600 // follow window, in sounds around where the reciter was (about 80 words each way)
 export const FWD = 600
+export const BACK_BY = 2 // going back must fit better than reading on by more than this many sounds (or a tenth)
+export const SKIP_SOUNDS = 4 // words left out of a phrase count as skipped from this many sounds unheard (one short
+// word unheard is as often the model's miss)
 
 /** score: 1 - edit distance per heard sound; maybe: when other places nearby fit as well (follow), the last word at
  * each of them, nearest first (empty when the place is sure). */
@@ -108,7 +111,10 @@ export class Locator {
     const fwd = fs < hi - Math.floor(q.length / 2) ? this.hw(Q, fs, hi) : full
     // Same end but a better start: the reciter went back a word or two after the pause.
     const back = full[1][0][1] === fwd[1][0][1] && full[0] < fwd[0]
-    let [d, locs] = fwd[0] <= full[0] + 0.1 * q.length && !back ? fwd : full
+    // Going back only when it fits clearly better: by more than a tenth of the sounds, and more than BACK_BY (the
+    // first sounds of a phrase are said as after a stop, أَلَا where the index reads on وَلَا, which is how the
+    // ayah before begins)
+    let [d, locs] = fwd[0] <= full[0] + Math.max(BACK_BY, 0.1 * q.length) && !back ? fwd : full
     if (d === full[0]) locs = full[1]
     const near = (loc: Loc): Loc => [Math.max(loc[0] - pos, pos - 1 - loc[1], 0), loc[0] < pos ? 1 : 0] // reading on first
     let best = locs[0]
@@ -119,6 +125,59 @@ export class Locator {
     const place = this.words(q, best[0], best[1])
     place.maybe = ends.length > 1 ? ends.slice(0, 3) : []
     return place
+  }
+
+  /** The words of w0..w1 that q leaves out, in runs of at least SKIP_SOUNDS sounds: words skipped. A word is left out
+   * when taking it out of the words lets q fit them better by (nearly) all its sounds: the best alignment needs at most
+   * one in eight of them (whichever of several equally good paths edlib takes, as when two words end alike: إِنَّهُمْ
+   * هُمُ). A run is checked whole the same way, its ends that do not hold left out of it. (On the model's predictions
+   * of 3,631 reviewed clips: no word wrongly skipped; one word taken out of a phrase found 59% of the time, the others
+   * mixed up with the words around it.) */
+  skipped(q: Uint8Array, w0: number, w1: number): number[] {
+    const { wordStart, wordLen, stream } = this.s
+    const base = wordStart[w0]
+    const t = stream.subarray(base, wordStart[w1] + wordLen[w1])
+    const d = fit(q, t)[0]
+    // twice the sounds of words a..b the best alignment needs
+    const needed2 = (a: number, b: number) => {
+      const x = wordStart[a] - base
+      const y = wordStart[b] + wordLen[b] - base
+      const u = new Uint8Array(t.length - (y - x))
+      u.set(t.subarray(0, x))
+      u.set(t.subarray(y), x)
+      return fit(q, u)[0] + (y - x) - d
+    }
+    const need = new Map<number, number>() // each word's own, for the runs
+    const out: number[] = []
+    let run: number[] = []
+    const done = () => {
+      // a run checked whole: while it does not hold, the end the alignment needs more goes (the last on a tie)
+      while (run.length) {
+        let n = 0
+        for (const w of run) n += wordLen[w]
+        if (n < SKIP_SOUNDS) break
+        if (needed2(run[0], run[run.length - 1]) <= 2 * (n >> 3)) {
+          out.push(...run)
+          break
+        }
+        if (need.get(run[0])! > need.get(run[run.length - 1])!) run.shift()
+        else run.pop()
+      }
+      run = []
+    }
+    for (let w = w0; w <= w1; w++) {
+      if (wordLen[w] > 0) {
+        const nd = needed2(w, w)
+        need.set(w, nd)
+        if (nd <= 2 * (wordLen[w] >> 3)) {
+          run.push(w)
+          continue
+        }
+      }
+      done()
+    }
+    done()
+    return out
   }
 
   /** Is the best candidate a clear answer: a long enough piece and a good fit with nothing close, or a long piece heard

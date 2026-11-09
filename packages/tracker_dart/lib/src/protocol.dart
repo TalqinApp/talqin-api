@@ -160,11 +160,14 @@ class Interim extends Message {
   final int? word; // the marker: the last word heard
   final bool hasSaid; // "said" was sent (as a range, or null: the place is not sure)
   final (int, int)? said; // the words just recited (only when the place is sure)
+  final List<int>? skipped; // ...and those of them left out (not recited)
   final bool? found; // the place was found just now
   final List<Candidate>? candidates;
   final int? next; // following: the word the reciter is probably starting as the voice comes back (a guess)
+  final Candidate? elsewhere; // heard in another surah, while still speaking: offered, not taken (the app asks)
 
-  const Interim({this.word, this.hasSaid = false, this.said, this.found, this.candidates, this.next});
+  const Interim(
+      {this.word, this.hasSaid = false, this.said, this.skipped, this.found, this.candidates, this.next, this.elsewhere});
 
   factory Interim.fromJson(Map<String, dynamic> j) {
     final s = j['said'] as List?;
@@ -172,11 +175,13 @@ class Interim extends Message {
       word: j['word'] as int?,
       hasSaid: j.containsKey('said'),
       said: s == null ? null : (s[0] as int, s[1] as int),
+      skipped: j['skipped'] == null ? null : _ints(j['skipped']),
       found: j['found'] as bool?,
       candidates: j['candidates'] == null
           ? null
           : [for (final c in j['candidates'] as List) Candidate.fromJson(c as Map<String, dynamic>)],
       next: j['next'] as int?,
+      elsewhere: j['elsewhere'] == null ? null : Candidate.fromJson(j['elsewhere'] as Map<String, dynamic>),
     );
   }
 
@@ -185,9 +190,11 @@ class Interim extends Message {
         'type': 'interim',
         if (word != null) 'word': word,
         if (hasSaid) 'said': said == null ? null : [said!.$1, said!.$2],
+        if (skipped != null) 'skipped': skipped,
         if (found != null) 'found': found,
         if (candidates != null) 'candidates': [for (final c in candidates!) c.toJson()],
         if (next != null) 'next': next,
+        if (elsewhere != null) 'elsewhere': elsewhere!.toJson(),
       };
 }
 

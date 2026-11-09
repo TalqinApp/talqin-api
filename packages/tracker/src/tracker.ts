@@ -4,7 +4,7 @@
 // Plain logic, no browser: the worker runs it live, test/replay_live.ts on recordings.
 import { hw, Query } from './edlib'
 import type { Token } from './hearing'
-import { Locator, type Place, type Scope } from './locate'
+import { FWD, Locator, type Place, type Scope } from './locate'
 import type { Sounds } from './sounds'
 
 const SR = 16000
@@ -21,8 +21,11 @@ const MAX_S = 25 // longer phrases are cut at their longest gap between sounds (
 const MIN_S = 0.6 // live: a phrase shorter than this is not looked at yet (session.interim)
 const LIVE_S = 4 // live: the last seconds placed near where the reciter was, then TAIL_S if that was not sure
 const TAIL_S = 8
-const FIND_EVERY_S = 0.6 // live, place unknown: how often the whole Quran is searched
+const FIND_EVERY_S = 0.6 // live, place unknown (or lost): how often the whole Quran is searched
+const LOST_S = 1.5 // live: the place not found near the reciter for this long, the whole Quran is searched as they speak
 const BACK_S = 0.2 // following: voice back this long after a pause (not a click) moves the marker to the next word
+const ELSEWHERE_SOUNDS = 20 // another surah is offered only for a phrase this long...
+const ELSEWHERE_WORDS = 3 // ...placed there over this many words (a word or two fit many places)
 
 /** What the device does on its own. In the page the server finds the place and places every phrase (its model hears far
  * better, also in a noisy room), and the device moves the marker between the pauses; the tests run it all alone. */
@@ -37,10 +40,15 @@ export const ALONE: TrackOptions = { find: true, jumps: true, pieces: true, plac
 export interface CandidateOut { w0: number; w1: number; sura: number; ayah: number; ayah_end: number; score: number }
 /** What the device tells the page, in the shape of the server's messages (talqin/session.py). */
 export type Out =
-  | { type: 'interim'; word?: number; said?: [number, number] | null; found?: boolean; candidates?: CandidateOut[]; next?: number }
+  | {
+      type: 'interim'; word?: number; said?: [number, number] | null; skipped?: number[]; found?: boolean
+      candidates?: CandidateOut[]; next?: number
+      elsewhere?: CandidateOut // heard in another surah, while still speaking: offered, not taken (the page asks)
+    }
   | {
       type: 'piece'; t0: number; t1: number; heard: string; special?: 'istiadha' | 'basmala'; found?: boolean
       w0?: number; w1?: number; score?: number; words?: { w: number; v: 'ok'; t0: number; t1: number }[]; extras?: []
+      skipped?: number[] // words of w0..w1 left out (not in words)
       candidates?: CandidateOut[]
       elsewhere?: CandidateOut // heard in another surah than the reciter's: offered, not taken (the page asks)
     }
@@ -132,6 +140,8 @@ export class Tracker {
   private lastTokenT = -Infinity
   private heardS = 0
   private nextFind = 0
+  private knownAt = 0 // when the place was last known (heard near the reciter, placed, or given)
+  private offered = false // another surah offered in this phrase already
   private sent = '' // the last place sent to the server
 
   constructor(
@@ -147,7 +157,8 @@ export class Tracker {
     this.piece = []
     this.loud = new Loudness()
     this.lastTokenT = -Infinity
-    this.heardS = this.nextFind = 0
+    this.heardS = this.nextFind = this.knownAt = 0
+    this.offered = false
     this.sent = ''
     this.guessedAt = -Infinity
     this.back = []
@@ -164,6 +175,7 @@ export class Tracker {
     this.guessed = null
     this.home = w !== null ? this.sura[w] : null
     this.settled = w !== null
+    this.knownAt = this.heardS
   }
 
   /** New audio, and the sounds the model wrote meanwhile; `heardS`: seconds of audio given to the model so far.
@@ -240,26 +252,36 @@ export class Tracker {
     return [{ type: 'place', t: Math.round(this.heardS * 1000) / 1000, w0, w1, ...(found ? { found } : {}) }]
   }
 
-  /** session.interim: the marker while the reciter speaks, or the likely ayahs while the place is unknown. */
+  /** session.interim: the marker while the reciter speaks, or the likely ayahs while the place is unknown; the place
+   * not found near the reciter for LOST_S (another surah, or a wrong place picked), the whole Quran is searched. */
   private live(): Out[] {
     const now = this.heardS
     if (now - this.pieceT0 < MIN_S) return []
     if (this.pos !== null) {
       let p: Place | null = null
+      let q: Uint8Array = new Uint8Array(0)
       for (const secs of [LIVE_S, TAIL_S]) {
         const tail = this.piece.filter((t) => t.t >= now - secs)
-        const q = this.codes(tail)
+        q = this.codes(tail)
         p = q.length >= 4 ? this.loc.follow(q, this.pos) : null
         if ((p !== null && p.score >= 0.55 && !p.maybe.length) || tail.length === this.piece.length) break
       }
-      if (p === null || p.score < 0.55) return []
+      if (p === null || p.score < 0.55) return now - this.knownAt >= LOST_S ? this.search(now) : []
+      this.knownAt = now
       this.shown = p.w1
       // "said": the words just recited, shown at once in memorize mode; only when the place is sure
-      const out: Out[] = [{ type: 'interim', word: p.w1, said: p.maybe.length ? null : [p.w0, p.w1] }]
-      if (p.maybe.length) return out
+      if (p.maybe.length) return [{ type: 'interim', word: p.w1, said: null }]
+      const skipped = this.loc.skipped(q, p.w0, p.w1)
       this.lastWord = p.w1
-      return [...out, ...this.place(p.w0, p.w1)]
+      return [{ type: 'interim', word: p.w1, said: [p.w0, p.w1], ...(skipped.length ? { skipped } : {}) }, ...this.place(p.w0, p.w1)]
     }
+    return this.search(now)
+  }
+
+  /** The whole Quran searched as the reciter speaks: the place unknown, or lost (not heard near the reciter). Found in
+   * the reciter's surah (or before any phrase was placed): there at once, the marker follows from now on, no pause
+   * needed; in another surah: offered (once a phrase). */
+  private search(now: number): Out[] {
     if (!this.opts.find || now < this.nextFind) return []
     this.nextFind = now + FIND_EVERY_S
     let q = this.codes(this.piece.filter((t) => t.t >= now - TAIL_S))
@@ -268,14 +290,29 @@ export class Tracker {
     if (k) q = q.slice(k)
     else if (this.istiadhaStart(q)) return [] // the isti'adha being said (أعوذ بالله is also in 2:67)
     if (q.length < 10) return []
-    const [found, cands] = this.find(q)
-    if (found) {
-      // placed while still speaking: the marker follows from now on, no pause needed
-      this.at(found.w0)
-      this.lastWord = this.shown = found.w1
-      return [{ type: 'interim', word: found.w1, said: [found.w0, found.w1], found: true }, ...this.place(found.w0, found.w1, true)]
+    const home = this.pos !== null ? this.home : null
+    let [found, cands]: [Place | null, Place[]] = home !== null ? this.find(q, { only: home }) : [null, []]
+    if (found && !this.hasAyah(found)) found = null // a basmala: tells nothing about the place
+    if (found === null) {
+      const [far, others] = this.find(q, home !== null ? { skip: home } : {})
+      found = far && this.hasAyah(far) ? far : null
+      cands = [...cands, ...others].sort((x, y) => y.score - x.score).slice(0, 5)
     }
-    return [{ type: 'interim', candidates: cands.map((c) => this.candidate(c)) }]
+    if (found === null) return this.pos === null ? [{ type: 'interim', candidates: cands.map((c) => this.candidate(c)) }] : []
+    if (this.settled && this.sura[found.w0] !== home) {
+      if (this.offered || q.length < ELSEWHERE_SOUNDS || found.w1 - found.w0 + 1 < ELSEWHERE_WORDS) return []
+      this.offered = true
+      return [{ type: 'interim', elsewhere: this.candidate(found) }]
+    }
+    if (this.settled && this.pos !== null && Math.abs(this.s.wordStart[found.w0] - this.pos) <= FWD) {
+      // where the reciter was all along (heard unclearly for a moment): no news
+      this.knownAt = now
+      this.lastWord = this.shown = found.w1
+      return [{ type: 'interim', word: found.w1, said: [found.w0, found.w1] }, ...this.place(found.w0, found.w1)]
+    }
+    this.at(found.w0)
+    this.lastWord = this.shown = found.w1
+    return [{ type: 'interim', word: found.w1, said: [found.w0, found.w1], found: true }, ...this.place(found.w0, found.w1, true)]
   }
 
   /** session.find: a clear place in the whole Quran (or in the scope's surahs), else with the phrases just before it. */
@@ -311,6 +348,7 @@ export class Tracker {
   private finish(upTo: number): Out[] {
     const toks = this.piece.slice(0, upTo)
     this.piece = this.piece.slice(upTo)
+    this.offered = false
     const t0 = this.pieceT0
     const t1 = toks[toks.length - 1].t + 0.3
     if (this.piece.length) this.pieceT0 = Math.max(t1, this.piece[0].t - 0.3)
@@ -347,7 +385,8 @@ export class Tracker {
       msg.candidates = cands.map((c) => this.candidate(c))
       if (found && (place === null || found.score >= place.score + 0.15)) {
         if (this.settled && this.sura[found.w0] !== home) {
-          msg.elsewhere = this.candidate(found) // another surah: the reader is asked before going there
+          // another surah: the reader is asked before going there (for a phrase long enough to tell)
+          if (q.length >= ELSEWHERE_SOUNDS && found.w1 - found.w0 + 1 >= ELSEWHERE_WORDS) msg.elsewhere = this.candidate(found)
           place = null
         } else {
           place = found
@@ -376,11 +415,15 @@ export class Tracker {
     const first = this.s.wordStart[w0]
     const total = this.s.after(w1) - first
     const at = (k: number) => Math.round((msg.t0 + ((msg.t1 - msg.t0) * (k - first)) / total) * 1000) / 1000
+    const skipped = this.loc.skipped(q, w0, w1)
     msg.words = []
-    for (let w = w0; w <= w1; w++) msg.words.push({ w, v: 'ok', t0: at(this.s.wordStart[w]), t1: at(this.s.after(w)) })
+    for (let w = w0; w <= w1; w++)
+      if (!skipped.includes(w)) msg.words.push({ w, v: 'ok', t0: at(this.s.wordStart[w]), t1: at(this.s.after(w)) })
     Object.assign(msg, { w0, w1, score: place.score, extras: [] })
+    if (skipped.length) msg.skipped = skipped
     this.pos = this.s.after(w1)
     this.lastWord = w1
+    this.knownAt = this.heardS
     this.home = this.sura[w1]
     this.settled = true
     if (this.shown === null || this.shown < w1 || this.shown > w1 + 40) this.shown = w1

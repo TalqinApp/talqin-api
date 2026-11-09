@@ -46,4 +46,8 @@ From this folder, after `npm install --no-bin-links` (the Python side from the r
 - `npm run test:trace -- <runtime dir> <model dir> <bundle> trace.jsonl`: what this tracker did on whole recordings,
   step by step, and where the page's marker was, for `../tracker_dart/test/replay_trace.dart` to check the Dart copy
   against (see the top of `test/record_trace.ts`).
+- `npm run test:hearing -- <runtime dir> <model dir> <bundle>` once, then `npm run test:marker -- <bundle>`: the marker
+  as a reader sees it, scored against the true words (right, behind, frozen, jumps back, time to find from a wrong
+  place, another surah offered, words left out shown as recited), in seconds for each change to the rules. The
+  training repo's `scripts/asr/make_tracker_bundle.py` makes the bundle (with a surah change and skipped phrases).
 - `npm run typecheck`.

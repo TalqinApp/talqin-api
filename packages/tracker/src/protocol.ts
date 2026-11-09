@@ -45,7 +45,7 @@ export interface Piece {
   score?: number
   words?: WordVerdict[]
   extras?: Extra[]
-  skipped?: number[]
+  skipped?: number[] // reciting from memory: words jumped over before the phrase; following: words of w0..w1 not heard
   candidates?: Candidate[]
   elsewhere?: Candidate // heard in another surah than the reciter's: offered, not taken (the page asks)
 }
@@ -55,9 +55,11 @@ export interface Interim {
   type: 'interim'
   word?: number // the marker: the last word heard
   said?: [number, number] | null // the words just recited (only when the place is sure)
+  skipped?: number[] // ...those of them left out (not recited)
   found?: boolean // the place was found just now
   candidates?: Candidate[]
   next?: number // following: the word the reciter is probably starting as the voice comes back (a guess)
+  elsewhere?: Candidate // heard in another surah while still speaking: offered, not taken (the page asks)
 }
 
 /** GET /v1/riwayat/{id}/quran: what a page needs to show the Mushaf. */

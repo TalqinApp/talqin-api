@@ -5,6 +5,9 @@ from collections import Counter, namedtuple
 import edlib
 
 BACK, FWD = 600, 600  # follow window, in sounds around where the reciter was (about 80 words each way)
+BACK_BY = 2  # going back must fit better than reading on by more than this many sounds (or a tenth of them)
+SKIP_SOUNDS = 4  # words left out of a phrase count as skipped from this many sounds unheard (one short word unheard is
+# as often the model's miss)
 # score: 1 - edit distance per heard sound; maybe: when other places nearby fit as well (follow), the last
 # word at each of them, nearest first (empty when the place is sure)
 Place = namedtuple("Place", "score w0 w1 maybe", defaults=((),))
@@ -21,6 +24,11 @@ def fit(q, t):
 
 
 assert fit("wamin", "waminSarri") == (5, 0) and fit("wamin", "Sarri")[1] < 0  # left out beats swapped
+
+
+def distance(q, t):
+    """Edit distance of q against all of t (edlib's "NW")."""
+    return edlib.align(q, t)["editDistance"] if q and t else max(len(q), len(t))
 
 
 class Locator:
@@ -80,7 +88,10 @@ class Locator:
         fwd = self._hw(q, fs, hi) if fs < hi - len(q) // 2 else full
         # Same end but a better start: the reciter went back a word or two after the pause.
         back = full[1][0][1] == fwd[1][0][1] and full[0] < fwd[0]
-        d, locs = fwd if fwd[0] <= full[0] + 0.1 * len(q) and not back else full
+        # Going back only when it fits clearly better: by more than a tenth of the sounds, and more than BACK_BY (the
+        # first sounds of a phrase are said as after a stop, أَلَا where the index reads on وَلَا, which is how the
+        # ayah before begins)
+        d, locs = fwd if fwd[0] <= full[0] + max(BACK_BY, 0.1 * len(q)) and not back else full
         if d == full[0]:
             locs = full[1]
         def near(loc):  # sounds between pos and the place; reading on first when equal
@@ -90,6 +101,46 @@ class Locator:
         alike = locs + (full[1][:1] if d > full[0] else [])  # a place back fits a bit better: not sure either
         ends = list(dict.fromkeys(self.q.tok_word[e] for _, e in sorted(alike, key=near)))
         return self.words(q, a, b)._replace(maybe=tuple(ends[:3]) if len(ends) > 1 else ())
+
+    def skipped(self, q, w0, w1):
+        """The words of w0..w1 that q leaves out, in runs of at least SKIP_SOUNDS sounds: words skipped. A word is
+        left out when taking it out of the words lets q fit them better by (nearly) all its sounds: the best alignment
+        needs at most one in eight of them (whichever of several equally good paths edlib takes, as when two words end
+        alike: إِنَّهُمْ هُمُ). A run is checked whole the same way, its ends that do not hold left out of it. (On the
+        model's predictions of 3,631 reviewed clips: no word wrongly skipped; one word taken out of a phrase found 59%
+        of the time, the others mixed up with the words around it.)"""
+        start, toks = self.q.word_start, self.q.toks
+        base = start[w0]
+        t = self.q.stream[base:start[w1] + len(toks[w1])]
+        d = distance(q, t)
+
+        def needed2(a, b):  # twice the sounds of words a..b the best alignment needs
+            x, y = start[a] - base, start[b] + len(toks[b]) - base
+            return distance(q, t[:x] + t[y:]) + (y - x) - d
+
+        need = {}  # each word's own, for the runs
+        out, run = [], []
+
+        def done():
+            # a run checked whole: while it does not hold, the end the alignment needs more goes (the last on a tie)
+            while run:
+                n = sum(len(toks[w]) for w in run)
+                if n < SKIP_SOUNDS:
+                    break
+                if needed2(run[0], run[-1]) <= 2 * (n // 8):
+                    out.extend(run)
+                    break
+                run.pop(0 if need[run[0]] > need[run[-1]] else -1)
+            run.clear()
+
+        for w in range(w0, w1 + 1):
+            need[w] = needed2(w, w) if toks[w] else None
+            if need[w] is not None and need[w] <= 2 * (len(toks[w]) // 8):
+                run.append(w)
+            else:
+                done()
+        done()
+        return out
 
     def clear(self, cands, n):
         """Is the best candidate a clear answer: a long enough piece and a good fit with nothing close, or a

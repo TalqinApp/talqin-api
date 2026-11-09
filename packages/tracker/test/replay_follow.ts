@@ -95,13 +95,19 @@ for (const group of groups.values()) {
       if (found !== null && !hasAyah(found)) found = null // a basmala: tells nothing about the place
       if (found === null) found = find(q, recent, home !== null ? { skip: home } : {})
       if (found !== null && settled && suraOf(found.w0) !== home) {
-        out.elsewhere = [found.w0, found.w1] // another surah: offered, not taken
-        add('follow_elsewhere')
+        if (q.length >= 20 && found.w1 - found.w0 + 1 >= 3) {
+          out.elsewhere = [found.w0, found.w1] // another surah: offered (a phrase long enough), not taken
+          add('follow_elsewhere')
+        }
         place = null
       } else if (found !== null) place = found
       else if (place !== null && (place.score < 0.45 || q.length < 12)) place = null
     }
     out.place = place && [place.w0, place.w1]
+    if (place !== null) {
+      const skipped = loc.skipped(q, place.w0, place.w1) // words of the phrase left out
+      if (skipped.length) out.skipped = skipped
+    }
     results.push(out)
     if (place === null) {
       recent = [...recent, q].slice(-2)

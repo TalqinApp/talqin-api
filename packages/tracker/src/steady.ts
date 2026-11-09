@@ -3,7 +3,9 @@
 // alike ayahs start the same, and the end of a word is sometimes heard again. Shown as it comes, the marker jumps to
 // the alike place and back, and the page with it. So the marker steps on at once, but goes back or jumps only when the
 // tracker says so twice, and far ahead only once the next phrase reads on from there. On 8 recorded recitations it went
-// back 321 times; now 25, each where the reciter went back to repeat (where the words said are known).
+// back 321 times; now 25, each where the reciter went back to repeat (where the words said are known). Words heard
+// that read on from the marker are never a jump, however many: the marker catches up at once (it had fallen behind,
+// the place unsure for a while), rather than waiting for the next phrase.
 
 /** Where the marker is: the last word heard (`current`), a guess at the word being started as the voice comes back
  * (`next`), and whether the reciter is about to say current + 1 (`before`: at the start, after a tap). */
@@ -24,6 +26,7 @@ export interface MarkerMessage {
   type: string
   word?: number
   said?: [number, number] | null
+  skipped?: number[]
   found?: boolean
   next?: number
   w0?: number
@@ -36,9 +39,12 @@ const BACK = 2 // a step back of up to this many words is not shown
 const NEAR = 2 // a second update agrees with the first when this close to it, or a few words on
 const FAR = 12 // this far past the furthest word reached: a jump that also needs the next phrase
 const PAST = 30 // a phrase placed while the marker is up to this far past its end leaves the marker there
+const READ_ON = 6 // a jump far ahead said four times, its words this many on from the first: the reciter reads on
+// there (alike ayahs start alike for a few words, then part)
 
 interface Jump {
   w: number // where the marker would go
+  first: number // ...where it was first said
   n: number // updates that said so
   said: [number, number][] // their words said, shown once the marker goes there
   far: boolean
@@ -50,18 +56,21 @@ interface Jump {
 export class Steady {
   private top: number | null = null // the furthest word the marker reached
   private jump: Jump | null = null // a move the tracker said once
+  private far: { w0: number; w1: number; since: number } | null = null // a phrase placed far ahead, until the next reads on
   private phrases = 0 // phrases ended so far
 
   /** A new recitation, or the reciter tapped a word. */
   reset() {
     this.top = null
     this.jump = null
+    this.far = null
     this.phrases = 0
   }
 
   /** The marker moved to word w (here, or from outside: the server's phrase far from the device's marker). */
   moved(w: number) {
     this.jump = null
+    this.far = null
     this.top = Math.max(this.top ?? w, w)
   }
 
@@ -85,7 +94,7 @@ export class Steady {
       return [shown ? { current: m.current, next: msg.next, before: m.before } : m, []]
     }
     if (msg.type === 'piece' && msg.w1 != null && msg.w0 != null && msg.words != null) {
-      const to = this.placed(markerOn(m), msg.w1, msg.found === true)
+      const to = this.placed(markerOn(m), msg.w0, msg.w1, msg.found === true)
       return [to !== null ? { current: to, next: null, before: false } : m, []]
     }
     if (msg.type === 'piece') {
@@ -114,26 +123,46 @@ export class Steady {
       this.jump = null
       return [null, now]
     }
-    if (said === null) return [null, []]
+    // the words just said read on from the marker (it had fallen behind): there at once, however far
+    if (said !== null && said[0] <= at + 1 && word > at) {
+      this.moved(word)
+      return [word, now]
+    }
+    // ...or, in the next phrase, from a phrase placed far ahead: the reciter is there
+    const f = this.far
+    if (said !== null && f !== null && this.phrases > f.since && said[0] >= f.w0 - NEAR && said[0] <= f.w1 + 1 && word >= f.w1) {
+      this.moved(word)
+      return [word, now]
+    }
+    if (said === null) {
+      // not sure, but back where the marker had already got to (it went back for an alike phrase): there again
+      const top = this.top
+      if (top !== null && at < top - BACK && word >= top - BACK && word <= top + ON) {
+        this.moved(word)
+        return [word, []]
+      }
+      return [null, []]
+    }
     const j = this.jump
     if (j !== null && this.agrees(word)) {
       j.w = word
       j.n++
       j.said.push(said)
-      if (j.n >= 2 && (!j.far || this.phrases > j.since)) {
+      // far: once the next phrase reads on from there, or the reciter clearly reads on there in this one
+      if (j.n >= 2 && (!j.far || this.phrases > j.since || (j.n >= 4 && j.w - j.first >= READ_ON))) {
         this.moved(word)
         return [word, j.said]
       }
       return [null, []]
     }
-    this.jump = { w: word, n: 1, said: [said], far: this.isFar(at, word), since: this.phrases }
+    this.jump = { w: word, first: word, n: 1, said: [said], far: this.isFar(at, word), since: this.phrases }
     return [null, []]
   }
 
-  /** A phrase ended, placed up to word `w1`, with the marker on word `at`. Returns the word the marker goes to (null:
-   * it stays). The phrase is placed after the voice comes back, a long one later still: a marker already a little past
-   * its end stays there. */
-  private placed(at: number | null, w1: number, found: boolean): number | null {
+  /** A phrase ended, placed at words `w0`..`w1`, with the marker on word `at`. Returns the word the marker goes to
+   * (null: it stays). The phrase is placed after the voice comes back, a long one later still: a marker already a little
+   * past its end stays there. One that reads on from the marker is not a jump: the marker goes to its end. */
+  private placed(at: number | null, w0: number, w1: number, found: boolean): number | null {
     this.ended()
     if (at === null || found || at === w1) {
       this.moved(w1)
@@ -143,8 +172,13 @@ export class Steady {
       this.jump = null
       return null
     }
+    if (w0 <= at + 1 && w1 > at) {
+      this.moved(w1)
+      return w1
+    }
     if (this.isFar(at, w1)) {
-      this.jump = { w: w1, n: 1, said: [], far: true, since: this.phrases - 1 } // the next phrase must read on from it
+      this.jump = { w: w1, first: w1, n: 1, said: [], far: true, since: this.phrases - 1 } // the next phrase must read on from it
+      this.far = { w0, w1, since: this.phrases - 1 }
       return null
     }
     this.moved(w1)
@@ -157,6 +191,7 @@ export class Steady {
 
   private agrees(w: number): boolean {
     const j = this.jump
-    return j !== null && w - j.w >= -NEAR && w - j.w <= ON
+    // after a phrase placed far, the first words heard of the next one may already be a few on
+    return j !== null && w - j.w >= -NEAR && w - j.w <= (j.said.length ? ON : 2 * ON)
   }
 }

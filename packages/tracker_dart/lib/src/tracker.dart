@@ -24,8 +24,11 @@ const double _maxS = 25; // longer phrases are cut at their longest gap between 
 const double _minS = 0.6; // live: a phrase shorter than this is not looked at yet (session.interim)
 const double _liveS = 4; // live: the last seconds placed near where the reciter was, then _tailS if that was not sure
 const double _tailS = 8;
-const double _findEveryS = 0.6; // live, place unknown: how often the whole Quran is searched
+const double _findEveryS = 0.6; // live, place unknown (or lost): how often the whole Quran is searched
+const double _lostS = 1.5; // live: the place not found near the reciter for this long, the whole Quran is searched
 const double _backS = 0.2; // following: voice back this long after a pause (not a click) moves the marker to the next word
+const int _elsewhereSounds = 20; // another surah is offered only for a phrase this long...
+const int _elsewhereWords = 3; // ...placed there over this many words (a word or two fit many places)
 
 /// What the device does on its own. Reciting from memory, the server judges every phrase and is told where the device
 /// heard the reciter; following and finding, the device does it all.
@@ -159,6 +162,8 @@ class Tracker {
   double _lastTokenT = double.negativeInfinity;
   double _heardS = 0;
   double _nextFind = 0;
+  double _knownAt = 0; // when the place was last known (heard near the reciter, placed, or given)
+  bool _offered = false; // another surah offered in this phrase already
   String _sent = ''; // the last place sent to the server
 
   Tracker(this.s, this.loc, this._sura, this._ayah);
@@ -169,7 +174,8 @@ class Tracker {
     _piece = [];
     _loud = _Loudness();
     _lastTokenT = double.negativeInfinity;
-    _heardS = _nextFind = 0;
+    _heardS = _nextFind = _knownAt = 0;
+    _offered = false;
     _sent = '';
     _guessedAt = double.negativeInfinity;
     _back = [];
@@ -186,6 +192,7 @@ class Tracker {
     _guessed = null;
     _home = w != null ? _sura[w] : null;
     _settled = w != null;
+    _knownAt = _heardS;
   }
 
   /// New audio, and the sounds the model wrote meanwhile; [heardS]: seconds of audio given to the model so far.
@@ -260,26 +267,39 @@ class Tracker {
     return [PlaceMessage(t: _r3(_heardS), w0: w0, w1: w1, found: found)];
   }
 
-  /// session.interim: the marker while the reciter speaks, or the likely ayahs while the place is unknown.
+  /// session.interim: the marker while the reciter speaks, or the likely ayahs while the place is unknown; the place
+  /// not found near the reciter for [_lostS] (another surah, or a wrong place picked), the whole Quran is searched.
   List<Message> _live() {
     final now = _heardS;
     if (now - _pieceT0 < _minS) return const [];
     if (_pos != null) {
       Place? p;
+      var q = Uint8List(0);
       for (final secs in const [_liveS, _tailS]) {
         final tail = [for (final t in _piece) if (t.t >= now - secs) t];
-        final q = _codes(tail);
+        q = _codes(tail);
         p = q.length >= 4 ? loc.follow(q, _pos!) : null;
         if ((p != null && p.score >= 0.55 && p.maybe.isEmpty) || tail.length == _piece.length) break;
       }
-      if (p == null || p.score < 0.55) return const [];
+      if (p == null || p.score < 0.55) return now - _knownAt >= _lostS ? _search(now) : const [];
+      _knownAt = now;
       _shown = p.w1;
       // "said": the words just recited, shown at once in memorize mode; only when the place is sure
-      final out = <Message>[Interim(word: p.w1, hasSaid: true, said: p.maybe.isNotEmpty ? null : (p.w0, p.w1))];
-      if (p.maybe.isNotEmpty) return out;
+      if (p.maybe.isNotEmpty) return [Interim(word: p.w1, hasSaid: true)];
+      final skipped = loc.skipped(q, p.w0, p.w1);
       _lastWord = p.w1;
-      return [...out, ..._place(p.w0, p.w1)];
+      return [
+        Interim(word: p.w1, hasSaid: true, said: (p.w0, p.w1), skipped: skipped.isEmpty ? null : skipped),
+        ..._place(p.w0, p.w1),
+      ];
     }
+    return _search(now);
+  }
+
+  /// The whole Quran searched as the reciter speaks: the place unknown, or lost (not heard near the reciter). Found in
+  /// the reciter's surah (or before any phrase was placed): there at once, the marker follows from now on, no pause
+  /// needed; in another surah: offered (once a phrase).
+  List<Message> _search(double now) {
     if (!opts.find || now < _nextFind) return const [];
     _nextFind = now + _findEveryS;
     var q = _codes(_piece.where((t) => t.t >= now - _tailS));
@@ -291,17 +311,34 @@ class Tracker {
       return const []; // the isti'adha being said (أعوذ بالله is also in 2:67)
     }
     if (q.length < 10) return const [];
-    final (found, cands) = _find(q);
-    if (found != null) {
-      // placed while still speaking: the marker follows from now on, no pause needed
-      at(found.w0);
-      _lastWord = _shown = found.w1;
-      return [
-        Interim(word: found.w1, hasSaid: true, said: (found.w0, found.w1), found: true),
-        ..._place(found.w0, found.w1, true),
-      ];
+    final home = _pos != null ? _home : null;
+    var (found, cands) = home != null ? _find(q, only: home) : (null, <Place>[]);
+    if (found != null && !_hasAyah(found)) found = null; // a basmala: tells nothing about the place
+    if (found == null) {
+      final (far, others) = _find(q, skip: home);
+      found = far != null && _hasAyah(far) ? far : null;
+      cands = [...cands, ...others];
+      stableSort<Place>(cands, (x, y) => _sign(y.score - x.score));
+      cands = cands.take(5).toList();
     }
-    return [Interim(candidates: [for (final c in cands) _candidate(c)])];
+    if (found == null) return _pos == null ? [Interim(candidates: [for (final c in cands) _candidate(c)])] : const [];
+    if (_settled && _sura[found.w0] != home) {
+      if (_offered || q.length < _elsewhereSounds || found.w1 - found.w0 + 1 < _elsewhereWords) return const [];
+      _offered = true;
+      return [Interim(elsewhere: _candidate(found))];
+    }
+    if (_settled && _pos != null && (s.wordStart[found.w0] - _pos!).abs() <= fwd) {
+      // where the reciter was all along (heard unclearly for a moment): no news
+      _knownAt = now;
+      _lastWord = _shown = found.w1;
+      return [Interim(word: found.w1, hasSaid: true, said: (found.w0, found.w1)), ..._place(found.w0, found.w1)];
+    }
+    at(found.w0);
+    _lastWord = _shown = found.w1;
+    return [
+      Interim(word: found.w1, hasSaid: true, said: (found.w0, found.w1), found: true),
+      ..._place(found.w0, found.w1, true),
+    ];
   }
 
   /// session.find: a clear place in the whole Quran (or only in surah [only], or in all but surah [skip]), else with
@@ -339,6 +376,7 @@ class Tracker {
   List<Message> _finish(int upTo) {
     final toks = _piece.sublist(0, upTo);
     _piece = _piece.sublist(upTo);
+    _offered = false;
     final t0 = _pieceT0;
     final t1 = toks.last.t + 0.3;
     if (_piece.isNotEmpty) _pieceT0 = math.max(t1, _piece[0].t - 0.3);
@@ -376,7 +414,8 @@ class Tracker {
       msg.candidates = [for (final c in cands) _candidate(c)];
       if (found != null && (place == null || found.score >= place.score + 0.15)) {
         if (_settled && _sura[found.w0] != home) {
-          msg.elsewhere = _candidate(found); // another surah: the reader is asked before going there
+          // another surah: the reader is asked before going there (for a phrase long enough to tell)
+          if (q.length >= _elsewhereSounds && found.w1 - found.w0 + 1 >= _elsewhereWords) msg.elsewhere = _candidate(found);
           place = null;
         } else {
           place = found;
@@ -408,16 +447,20 @@ class Tracker {
     final first = s.wordStart[w0];
     final total = s.after(w1) - first;
     double at(int k) => _r3(msg.t0 + ((msg.t1 - msg.t0) * (k - first)) / total);
+    final skipped = loc.skipped(q, w0, w1);
     msg.words = [
-      for (var w = w0; w <= w1; w++) WordVerdict(w: w, v: Verdict.ok, t0: at(s.wordStart[w]), t1: at(s.after(w))),
+      for (var w = w0; w <= w1; w++)
+        if (!skipped.contains(w)) WordVerdict(w: w, v: Verdict.ok, t0: at(s.wordStart[w]), t1: at(s.after(w))),
     ];
     msg
       ..w0 = w0
       ..w1 = w1
       ..score = place.score
       ..extras = [];
+    if (skipped.isNotEmpty) msg.skipped = skipped;
     _pos = s.after(w1);
     _lastWord = w1;
+    _knownAt = _heardS;
     _home = _sura[w1];
     _settled = true;
     if (_shown == null || _shown! < w1 || _shown! > w1 + 40) _shown = w1;

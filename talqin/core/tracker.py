@@ -13,6 +13,8 @@ from dataclasses import dataclass
 
 import edlib
 
+from ..locate import FWD
+
 SR = 16000
 FRAME = 512  # 32 ms, as vad.py
 PAUSE_S = 0.45  # a silence this long ends the phrase (vad.py)
@@ -27,8 +29,11 @@ MAX_S = 25  # longer phrases are cut at their longest gap between sounds (vad.py
 MIN_S = 0.6  # live: a phrase shorter than this is not looked at yet (session.interim)
 LIVE_S = 4  # live: the last seconds placed near where the reciter was, then TAIL_S if that was not sure
 TAIL_S = 8
-FIND_EVERY_S = 0.6  # live, place unknown: how often the whole Quran is searched
+FIND_EVERY_S = 0.6  # live, place unknown (or lost): how often the whole Quran is searched
+LOST_S = 1.5  # live: the place not found near the reciter for this long, the whole Quran is searched as they speak
 BACK_S = 0.2  # following: voice back this long after a pause (not a click) moves the marker to the next word
+ELSEWHERE_SOUNDS = 20  # another surah is offered only for a phrase this long...
+ELSEWHERE_WORDS = 3  # ...placed there over this many words (a word or two fit many places)
 INF = math.inf
 
 Token = namedtuple("Token", "c t")  # a sound (its character) and when it was heard (seconds from the start)
@@ -136,6 +141,8 @@ class Tracker:
         self.last_token_t = -INF
         self.heard_s = 0.0
         self.next_find = 0.0
+        self.known_at = 0.0  # when the place was last known (heard near the reciter, placed, or given)
+        self.offered = False  # another surah offered in this phrase already
         self.sent = ""  # the last place sent to the server
 
     def start(self, word, opts):
@@ -144,7 +151,8 @@ class Tracker:
         self.piece = []
         self.loud = Loudness()
         self.last_token_t = -INF
-        self.heard_s = self.next_find = 0.0
+        self.heard_s = self.next_find = self.known_at = 0.0
+        self.offered = False
         self.sent = ""
         self.guessed_at = -INF
         self.back = []
@@ -161,6 +169,7 @@ class Tracker:
         self.guessed = None
         self.home = self.sura[w] if w is not None else None
         self.settled = w is not None
+        self.known_at = self.heard_s
 
     def update(self, pcm, tokens, heard_s):
         """New audio, and the sounds the model wrote meanwhile; heard_s: seconds of audio given to the model so far.
@@ -238,12 +247,14 @@ class Tracker:
         return [{"type": "place", "t": js_round3(self.heard_s), "w0": w0, "w1": w1, **({"found": found} if found else {})}]
 
     def live(self):
-        """session.interim: the marker while the reciter speaks, or the likely ayahs while the place is unknown."""
+        """session.interim: the marker while the reciter speaks, or the likely ayahs while the place is unknown; the
+        place not found near the reciter for LOST_S (another surah, or a wrong place picked), the whole Quran is
+        searched."""
         now = self.heard_s
         if now - self.piece_t0 < MIN_S:
             return []
         if self.pos is not None:
-            p = None
+            p, q = None, ""
             for secs in (LIVE_S, TAIL_S):
                 tail = [t for t in self.piece if t.t >= now - secs]
                 q = self.codes(tail)
@@ -251,14 +262,22 @@ class Tracker:
                 if (p is not None and p.score >= 0.55 and not p.maybe) or len(tail) == len(self.piece):
                     break
             if p is None or p.score < 0.55:
-                return []
+                return self.search(now) if now - self.known_at >= LOST_S else []
+            self.known_at = now
             self.shown = p.w1
             # "said": the words just recited, shown at once in memorize mode; only when the place is sure
-            out = [{"type": "interim", "word": p.w1, "said": None if p.maybe else [p.w0, p.w1]}]
             if p.maybe:
-                return out
+                return [{"type": "interim", "word": p.w1, "said": None}]
+            skipped = self.loc.skipped(q, p.w0, p.w1)
             self.last_word = p.w1
-            return out + self.place(p.w0, p.w1)
+            return [{"type": "interim", "word": p.w1, "said": [p.w0, p.w1], **({"skipped": skipped} if skipped else {})},
+                    *self.place(p.w0, p.w1)]
+        return self.search(now)
+
+    def search(self, now):
+        """The whole Quran searched as the reciter speaks: the place unknown, or lost (not heard near the reciter).
+        Found in the reciter's surah (or before any phrase was placed): there at once, the marker follows from now on,
+        no pause needed; in another surah: offered (once a phrase)."""
         if not self.opts.find or now < self.next_find:
             return []
         self.next_find = now + FIND_EVERY_S
@@ -272,14 +291,30 @@ class Tracker:
             return []  # the isti'adha being said (أعوذ بالله is also in 2:67)
         if len(q) < 10:
             return []
-        found, cands = self.find(q)
-        if found:
-            # placed while still speaking: the marker follows from now on, no pause needed
-            self.at(found.w0)
+        home = self.home if self.pos is not None else None
+        found, cands = self.find(q, only=home) if home is not None else (None, [])
+        if found and not self.has_ayah(found):
+            found = None  # a basmala: tells nothing about the place
+        if found is None:
+            far, others = self.find(q, skip=home)
+            found = far if far and self.has_ayah(far) else None
+            cands = sorted(cands + others, key=lambda c: -c.score)[:5]
+        if found is None:
+            return [{"type": "interim", "candidates": [self.candidate(c) for c in cands]}] if self.pos is None else []
+        if self.settled and self.sura[found.w0] != home:
+            if self.offered or len(q) < ELSEWHERE_SOUNDS or found.w1 - found.w0 + 1 < ELSEWHERE_WORDS:
+                return []
+            self.offered = True
+            return [{"type": "interim", "elsewhere": self.candidate(found)}]
+        if self.settled and self.pos is not None and abs(self.s.word_start[found.w0] - self.pos) <= FWD:
+            # where the reciter was all along (heard unclearly for a moment): no news
+            self.known_at = now
             self.last_word = self.shown = found.w1
-            return [{"type": "interim", "word": found.w1, "said": [found.w0, found.w1], "found": True},
-                    *self.place(found.w0, found.w1, True)]
-        return [{"type": "interim", "candidates": [self.candidate(c) for c in cands]}]
+            return [{"type": "interim", "word": found.w1, "said": [found.w0, found.w1]}, *self.place(found.w0, found.w1)]
+        self.at(found.w0)
+        self.last_word = self.shown = found.w1
+        return [{"type": "interim", "word": found.w1, "said": [found.w0, found.w1], "found": True},
+                *self.place(found.w0, found.w1, True)]
 
     def find(self, q, only=None, skip=None):
         """session.find: a clear place in the whole Quran (only in surah `only`, or in all but surah `skip`), else with
@@ -314,6 +349,7 @@ class Tracker:
         """A phrase ended (session.final + judge, placing only: the judge judges the words)."""
         toks = self.piece[:up_to]
         self.piece = self.piece[up_to:]
+        self.offered = False
         t0 = self.piece_t0
         t1 = toks[-1].t + 0.3
         if self.piece:
@@ -348,7 +384,9 @@ class Tracker:
             msg["candidates"] = [self.candidate(c) for c in cands]
             if found and (place is None or found.score >= place.score + 0.15):
                 if self.settled and self.sura[found.w0] != home:
-                    msg["elsewhere"] = self.candidate(found)  # another surah: the reader is asked before going there
+                    # another surah: the reader is asked before going there (for a phrase long enough to tell)
+                    if len(q) >= ELSEWHERE_SOUNDS and found.w1 - found.w0 + 1 >= ELSEWHERE_WORDS:
+                        msg["elsewhere"] = self.candidate(found)
                     place = None
                 else:
                     place = found
@@ -377,11 +415,15 @@ class Tracker:
         def at(k):
             return js_round3(t0 + (t1 - t0) * (k - first) / total)
 
+        skipped = self.loc.skipped(q, w0, w1)
         msg["words"] = [{"w": w, "v": "ok", "t0": at(self.s.word_start[w]), "t1": at(self.s.after(w))}
-                        for w in range(w0, w1 + 1)]
+                        for w in range(w0, w1 + 1) if w not in skipped]
         msg.update(w0=w0, w1=w1, score=place.score, extras=[])
+        if skipped:
+            msg["skipped"] = skipped
         self.pos = self.s.after(w1)
         self.last_word = w1
+        self.known_at = self.heard_s
         self.home = self.sura[w1]
         self.settled = True
         if self.shown is None or self.shown < w1 or self.shown > w1 + 40:
