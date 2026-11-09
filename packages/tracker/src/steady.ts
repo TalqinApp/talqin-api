@@ -57,6 +57,7 @@ export class Steady {
   private top: number | null = null // the furthest word the marker reached
   private jump: Jump | null = null // a move the tracker said once
   private far: { w0: number; w1: number; since: number } | null = null // a phrase placed far ahead, until the next reads on
+  private last: [number, number] | null = null // the last phrase placed: its first and last word
   private phrases = 0 // phrases ended so far
 
   /** A new recitation, or the reciter tapped a word. */
@@ -64,6 +65,7 @@ export class Steady {
     this.top = null
     this.jump = null
     this.far = null
+    this.last = null
     this.phrases = 0
   }
 
@@ -134,6 +136,13 @@ export class Steady {
       this.moved(word)
       return [word, now]
     }
+    // said again from the start of the phrase just placed (going over it once more, the most common way back): there
+    // at once, the reciter sees it follows them
+    const lp = this.last
+    if (said !== null && lp !== null && word < at && said[0] >= lp[0] - 1 && said[0] <= lp[0] + 1 && word <= lp[1]) {
+      this.moved(word)
+      return [word, now]
+    }
     if (said === null) {
       // not sure, but back where the marker had already got to (it went back for an alike phrase): there again
       const top = this.top
@@ -164,6 +173,7 @@ export class Steady {
    * past its end stays there. One that reads on from the marker is not a jump: the marker goes to its end. */
   private placed(at: number | null, w0: number, w1: number, found: boolean): number | null {
     this.ended()
+    this.last = [w0, w1]
     if (at === null || found || at === w1) {
       this.moved(w1)
       return w1

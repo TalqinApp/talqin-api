@@ -45,7 +45,10 @@ for (const r of recordings) {
   const saidIn = (a: number, b: number) => T.filter((c) => c.end >= a && c.start <= b)
   const switchAt = r.note?.match(/at ([\d.]+) s/) ? Number(r.note.match(/at ([\d.]+) s/)![1]) : null
   const leftOut = new Set<number>()
-  for (const m of r.note?.matchAll(/\((\d+), (\d+)\)/g) ?? []) for (let w = Number(m[1]); w <= Number(m[2]); w++) leftOut.add(w)
+  if (r.note?.startsWith('left out'))
+    for (const m of r.note.matchAll(/\((\d+), (\d+)\)/g)) for (let w = Number(m[1]); w <= Number(m[2]); w++) leftOut.add(w)
+  // said again: [first word, last word] of the phrases said twice
+  const again = r.note?.startsWith('said again') ? [...r.note.matchAll(/\((\d+), (\d+)\)/g)].map((m) => [Number(m[1]), Number(m[2])]) : []
   const recited = new Set<number>()
   for (const c of T) for (let w = c.t0; w <= c.t1; w++) recited.add(w)
   const modes: [string, number | null][] = [['given', r.first], ['auto', null], ['wrong', nas]]
@@ -61,6 +64,9 @@ for (const r of recordings) {
     let offered: { w0: number; w1: number; sura: number } | null = null
     let goAt: { t: number; w: number; said: [number, number] } | null = null
     const line: { t: number; w: number | null }[] = []
+    const greenAt = new Map<number, number>() // when each word was first shown recited
+    const liveSkipped = new Set<number>() // words the live words said left out (while the phrase went on)
+    const shots: { t: number; green: Set<number> }[] = [] // the words shown recited, every half second
     const handle = (outs: Any[], t: number) => {
       for (const o of outs) {
         if (o.type === 'place') continue
@@ -75,6 +81,7 @@ for (const r of recordings) {
         const [to, heard] = steady.take(o as MarkerMessage, marker)
         marker = to
         const skip = new Set(o.type === 'interim' ? o.skipped ?? [] : [])
+        for (const w of skip) liveSkipped.add(w)
         for (const [a, b] of heard) for (let w = a; w <= b; w++) if (!skip.has(w)) said.add(w)
         const e = o.elsewhere
         if (e && !offered) {
@@ -99,6 +106,9 @@ for (const r of recordings) {
         offered = null
       }
       line.push({ t: s.heardS, w: markerOn(marker) })
+      const shown = new Set<number>([...said, ...[...verdict].filter(([, v]) => v === 'ok').map(([w]) => w)])
+      for (const w of shown) if (!greenAt.has(w)) greenAt.set(w, s.heardS)
+      if (k % 5 === 0) shots.push({ t: s.heardS, green: shown })
     })
     handle(tracker.update(new Float32Array(0), rec.flush.tokens.map(([code, t]) => ({ code, t })), rec.flush.heardS) as Any[], rec.flush.heardS)
     handle(tracker.stop() as Any[], rec.flush.heardS)
@@ -162,6 +172,53 @@ for (const r of recordings) {
       out.push(`left out ${leftOut.size} words: shown recited ${wrongGreen}, reported skipped ${rightSkip}`)
       add(`${r.name.slice(0, 12)} shown recited`, wrongGreen)
       add(`${r.name.slice(0, 12)} reported skipped`, rightSkip)
+    }
+    // holes: a word recited a while ago left white between words shown recited (seconds, over every such word)
+    let holes = 0
+    const holeAt: string[] = []
+    for (const { t, green } of shots)
+      for (const c of T)
+        if (c.end + 1.5 <= t && c.end + 30 >= t)
+          for (let w = c.t0 + 1; w < c.t1; w++)
+            if (!green.has(w) && green.has(w - 1) && green.has(w + 1) && !leftOut.has(w)) {
+              holes += 0.5
+              if (holeAt.length < 6 && !holeAt.some((x) => x.startsWith(`${w} `))) holeAt.push(`${w} at ${t.toFixed(0)} s`)
+            }
+    // while reciting: a word said 2 words ago or more, white between words shown recited (until the pause fixes it)
+    let liveHoles = 0
+    let fromSkipped = 0
+    const liveAt: string[] = []
+    for (const { t, green } of shots) {
+      const tw = trueWord(t)
+      if (tw === null) continue
+      const c = T.find((x) => x.start <= t && t <= x.end)!
+      for (let w = c.t0 + 1; w <= tw - 2; w++)
+        if (!green.has(w) && green.has(w - 1) && green.has(w + 1)) {
+          liveHoles += 0.5
+          if (liveSkipped.has(w)) fromSkipped += 0.5
+          if (liveAt.length < 6 && !liveAt.some((x) => x.startsWith(`${w} `))) liveAt.push(`${w} at ${t.toFixed(0)} s`)
+        }
+    }
+    out.push(`white while reciting ${liveHoles.toFixed(1)} s (skipped live ${fromSkipped.toFixed(1)} s)${VERBOSE && liveAt.length ? ` (${liveAt.join(', ')})` : ''}`)
+    add(`${how} white while reciting`, liveHoles)
+    add(`${how} white, skipped live`, fromSkipped)
+    // late: words shown recited more than 2 s after their phrase ended (the first time it was said)
+    const firstEnd = new Map<number, number>()
+    for (const c of T) for (let w = c.t0; w <= c.t1; w++) if (!firstEnd.has(w)) firstEnd.set(w, c.end)
+    const late = [...firstEnd].filter(([w, end]) => !leftOut.has(w) && (greenAt.get(w) ?? Infinity) > end + 2 && end + 2 < rec.flush.heardS).length
+    out.push(`holes ${holes.toFixed(1)} s${VERBOSE && holeAt.length ? ` (${holeAt.join(', ')})` : ''}, late ${late}`)
+    add(`${how} holes`, holes)
+    add(`${how} late`, late)
+    // said again: how soon the marker goes back with the reciter (from the second time's start)
+    for (const [a, b] of again) {
+      const twice = T.filter((c) => c.t0 === a && c.t1 === b)
+      if (twice.length < 2) continue
+      const c = twice[1]
+      // back in the phrase's first half (the marker was at its end, from the first time)
+      const half = a + Math.max(1, Math.floor((b - a) / 2))
+      const back = line.find((p) => p.t >= c.start && p.t <= c.end + 1 && p.w !== null && p.w >= a - 1 && p.w <= half)
+      add('repeat followed after', back ? back.t - c.start : Infinity)
+      if (VERBOSE) console.log(`   ${r.name} ${how}: said again ${a}-${b} at ${c.start.toFixed(1)} s: ${back ? `followed after ${(back.t - c.start).toFixed(1)} s` : 'not followed'}`)
     }
     const falseSkip = [...skippedRep].filter((w) => recited.has(w)).length
     out.push(`skipped (false) ${falseSkip}`)

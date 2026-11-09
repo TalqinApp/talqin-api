@@ -45,6 +45,7 @@ class Steady {
   int? _top; // the furthest word the marker reached
   _Jump? _jump; // a move the tracker said once
   (int, int, int)? _farPhrase; // a phrase placed far ahead (w0, w1, phrases ended then), until the next reads on
+  (int, int)? _lastPhrase; // the last phrase placed: its first and last word
   int _phrases = 0; // phrases ended so far
 
   /// A new recitation, or the reciter tapped a word.
@@ -52,6 +53,7 @@ class Steady {
     _top = null;
     _jump = null;
     _farPhrase = null;
+    _lastPhrase = null;
     _phrases = 0;
   }
 
@@ -120,6 +122,13 @@ class Steady {
       moved(word);
       return (word, now);
     }
+    // said again from the start of the phrase just placed (going over it once more, the most common way back): there
+    // at once, the reciter sees it follows them
+    final lp = _lastPhrase;
+    if (said != null && lp != null && word < at && said.$1 >= lp.$1 - 1 && said.$1 <= lp.$1 + 1 && word <= lp.$2) {
+      moved(word);
+      return (word, now);
+    }
     if (said == null) {
       // not sure, but back where the marker had already got to (it went back for an alike phrase): there again
       final top = _top;
@@ -150,6 +159,7 @@ class Steady {
   /// little past its end stays there. One that reads on from the marker is not a jump: the marker goes to its end.
   int? _placed(int? at, int w0, int w1, {bool found = false}) {
     ended();
+    _lastPhrase = (w0, w1);
     if (at == null || found || at == w1) {
       moved(w1);
       return w1;

@@ -2,7 +2,7 @@
 // WebAssembly model under Node), kept in <bundle>/tokens/<name>.json: the tracker's rules can then be tried again and
 // again on the same sounds (test/marker_eval.ts) in seconds. The model starts afresh where the tracker (all alone, from
 // the first word) lets it.
-// Run from packages/tracker/:  npm run test:hearing -- <sherpa-onnx runtime dir> <model dir> <bundle dir>
+// Run from packages/tracker/:  npm run test:hearing -- <sherpa-onnx runtime dir> <model dir> <bundle dir> [only these...]
 //   (bundle as for test:live: the training repo's scripts/asr/make_tracker_bundle.py makes one)
 import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { createRequire } from 'module'
@@ -13,7 +13,7 @@ import { Locator } from '../src/locate'
 import { Sounds } from '../src/sounds'
 import { ALONE, Tracker } from '../src/tracker'
 
-const [rtDir, modelDir, bundle] = process.argv.slice(2)
+const [rtDir, modelDir, bundle, ...only] = process.argv.slice(2)
 function loadRuntime(): Promise<Runtime> {
   const g = globalThis as Record<string, unknown>
   g.require = createRequire(import.meta.url)
@@ -39,7 +39,8 @@ const sounds = new Sounds(JSON.parse(readFileSync(join(bundle, 'sounds.json'), '
 const words = JSON.parse(readFileSync(join(bundle, 'words.json'), 'utf8')) as { sura: number[]; ayah: number[] }
 const tracker = new Tracker(sounds, new Locator(sounds), Uint8Array.from(words.sura), Uint16Array.from(words.ayah))
 const hearing = new Hearing(recognizer(rt, '/model.onnx', '/tokens.txt'), sounds)
-const recordings = JSON.parse(readFileSync(join(bundle, 'recordings.json'), 'utf8')) as { name: string; first: number }[]
+const recordings = (JSON.parse(readFileSync(join(bundle, 'recordings.json'), 'utf8')) as { name: string; first: number }[])
+  .filter((r) => !only.length || only.includes(r.name))
 mkdirSync(join(bundle, 'tokens'), { recursive: true })
 for (const r of recordings) {
   const t0 = performance.now()
