@@ -39,7 +39,7 @@ class Steady {
   static const _near = 2; // a second update agrees with the first when this close to it, or a few words on
   static const _far = 12; // this far past the furthest word reached: a jump that also needs the next phrase
   static const _past = 30; // a phrase placed while the marker is up to this far past its end leaves the marker there
-  static const _readOn = 6; // a jump far ahead said four times, its words this many on from the first: the reciter
+  static const _readOn = 4; // a jump far ahead said four times, its words this many on from the first: the reciter
   // reads on there (alike ayahs start alike for a few words, then part)
 
   int? _top; // the furthest word the marker reached

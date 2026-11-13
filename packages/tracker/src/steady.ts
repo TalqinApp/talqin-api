@@ -39,7 +39,7 @@ const BACK = 2 // a step back of up to this many words is not shown
 const NEAR = 2 // a second update agrees with the first when this close to it, or a few words on
 const FAR = 12 // this far past the furthest word reached: a jump that also needs the next phrase
 const PAST = 30 // a phrase placed while the marker is up to this far past its end leaves the marker there
-const READ_ON = 6 // a jump far ahead said four times, its words this many on from the first: the reciter reads on
+const READ_ON = 4 // a jump far ahead said four times, its words this many on from the first: the reciter reads on
 // there (alike ayahs start alike for a few words, then part)
 
 interface Jump {
