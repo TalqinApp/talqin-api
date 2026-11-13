@@ -290,6 +290,7 @@ class Tracker {
         final r = all.length >= 4 ? loc.readOn(all, _pos!) : null;
         if (r != null && r.score >= _readOn) {
           _knownAt = now;
+          if (_basmalaAside(r)) return const [];
           _shown = _lastWord = r.w1;
           final skipped = loc.skipped(all, r.w0, r.w1);
           return [
@@ -300,6 +301,7 @@ class Tracker {
       }
       if (p == null || p.score < 0.55) return now - _knownAt >= _lostS ? _search(now) : const [];
       _knownAt = now;
+      if (_basmalaAside(p)) return const [];
       _shown = p.w1;
       // "said": the words just recited, shown at once in memorize mode; only when the place is sure
       if (p.maybe.isNotEmpty) return [Interim(word: p.w1, hasSaid: true)];
@@ -445,6 +447,10 @@ class Tracker {
         place = null; // a short piece that fits this badly is noise (humming, a cough), not recitation
       }
     }
+    if (place != null && _basmalaAside(place)) {
+      place = null;
+      msg.special = 'basmala';
+    }
     if (place == null) {
       if (msg.special != 'basmala' || _pos == null) {
         _recent = [..._recent, q];
@@ -489,6 +495,18 @@ class Tracker {
       if (s.isBasmala[w] == 0) return true;
     }
     return false;
+  }
+
+  /// Basmala words only, away from where the reciter is (neither the next words to say nor just before them): the
+  /// basmala said, by habit, before reciting from inside a surah. It places nothing and the marker stays, rather than
+  /// going to the next surah's basmala (at the end of a surah) or back to this one's. The basmala of a surah the
+  /// reciter starts, or reads on into from the end of the one before, is where they are: followed as any words.
+  bool _basmalaAside(Place p) {
+    if (_hasAyah(p)) return false;
+    final pos = _pos;
+    if (pos == null || pos >= s.stream.length) return true;
+    final w = s.tokWord[pos];
+    return p.w0 != w && p.w1 + 1 != w;
   }
 }
 

@@ -271,6 +271,8 @@ class Tracker:
                 r = self.loc.read_on(every, self.pos) if len(every) >= 4 else None
                 if r is not None and r.score >= READ_ON:
                     self.known_at = now
+                    if self.basmala_aside(r):
+                        return []
                     self.shown = self.last_word = r.w1
                     skipped = self.loc.skipped(every, r.w0, r.w1)
                     return [{"type": "interim", "word": r.w1, "said": [r.w0, r.w1],
@@ -278,6 +280,8 @@ class Tracker:
             if p is None or p.score < 0.55:
                 return self.search(now) if now - self.known_at >= LOST_S else []
             self.known_at = now
+            if self.basmala_aside(p):
+                return []
             self.shown = p.w1
             # "said": the words just recited, shown at once in memorize mode; only when the place is sure
             if p.maybe:
@@ -410,6 +414,9 @@ class Tracker:
                 msg["special"] = "basmala"
             elif place is not None and (place.score < 0.45 or len(q) < 12):
                 place = None  # a short piece that fits this badly is noise (humming, a cough), not recitation
+        if place is not None and self.basmala_aside(place):
+            place = None
+            msg["special"] = "basmala"
         if place is None:
             if msg.get("special") != "basmala" or self.pos is None:
                 self.recent = (self.recent + [q])[-2:]
@@ -446,3 +453,16 @@ class Tracker:
 
     def has_ayah(self, p):
         return any(not self.s.is_basmala[w] for w in range(p.w0, p.w1 + 1))
+
+    def basmala_aside(self, p):
+        """Basmala words only, away from where the reciter is (neither the next words to say nor just before them): the
+        basmala said, by habit, before reciting from inside a surah. It places nothing and the marker stays, rather
+        than going to the next surah's basmala (at the end of a surah) or back to this one's. The basmala of a surah
+        the reciter starts, or reads on into from the end of the one before, is where they are: followed as any
+        words."""
+        if self.has_ayah(p):
+            return False
+        if self.pos is None or self.pos >= len(self.s.stream):
+            return True
+        w = self.s.tok_word[self.pos]
+        return p.w0 != w and p.w1 + 1 != w

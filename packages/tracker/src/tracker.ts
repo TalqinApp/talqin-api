@@ -275,6 +275,7 @@ export class Tracker {
         const r = all.length >= 4 ? this.loc.readOn(all, this.pos) : null
         if (r !== null && r.score >= READ_ON) {
           this.knownAt = now
+          if (this.basmalaAside(r)) return []
           this.shown = this.lastWord = r.w1
           const skipped = this.loc.skipped(all, r.w0, r.w1)
           return [{ type: 'interim', word: r.w1, said: [r.w0, r.w1], ...(skipped.length ? { skipped } : {}) }, ...this.place(r.w0, r.w1)]
@@ -282,6 +283,7 @@ export class Tracker {
       }
       if (p === null || p.score < 0.55) return now - this.knownAt >= LOST_S ? this.search(now) : []
       this.knownAt = now
+      if (this.basmalaAside(p)) return []
       this.shown = p.w1
       // "said": the words just recited, shown at once in memorize mode; only when the place is sure
       if (p.maybe.length) return [{ type: 'interim', word: p.w1, said: null }]
@@ -413,6 +415,10 @@ export class Tracker {
         place = null // a short piece that fits this badly is noise (humming, a cough), not recitation
       }
     }
+    if (place !== null && this.basmalaAside(place)) {
+      place = null
+      msg.special = 'basmala'
+    }
     if (place === null) {
       if (msg.special !== 'basmala' || this.pos === null) this.recent = [...this.recent, q].slice(-2)
       return null
@@ -447,5 +453,17 @@ export class Tracker {
   private hasAyah(p: Place): boolean {
     for (let w = p.w0; w <= p.w1; w++) if (!this.s.isBasmala[w]) return true
     return false
+  }
+
+  /** Basmala words only, away from where the reciter is (neither the next words to say nor just before them): the
+   * basmala said, by habit, before reciting from inside a surah. It places nothing and the marker stays, rather than
+   * going to the next surah's basmala (at the end of a surah) or back to this one's. The basmala of a surah the
+   * reciter starts, or reads on into from the end of the one before, is where they are: followed as any words. */
+  private basmalaAside(p: Place): boolean {
+    if (this.hasAyah(p)) return false
+    const pos = this.pos
+    if (pos === null || pos >= this.s.stream.length) return true
+    const w = this.s.tokWord[pos]
+    return p.w0 !== w && p.w1 + 1 !== w
   }
 }
