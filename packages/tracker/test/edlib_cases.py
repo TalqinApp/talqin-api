@@ -1,4 +1,4 @@
-"""Cases for test/edlib_parity.ts: edlib's own answers (the Python edlib the server uses) for the two alignments
+"""Cases for test/edlib_parity.ts: edlib's own answers (the Python edlib the server uses) for the three alignments
 the device's search copies, on random sounds (few kinds of sound, so that many places tie) and on real stretches of
 the Quran with mistakes put in.
 
@@ -46,7 +46,7 @@ def main():
     vocab = sorted({t for w in json.load(open(INDEX, encoding="utf-8"))["words"] for t in w[4].split()})
     code = {t: i for i, t in enumerate(vocab)}
     stream = [code[t] for w in json.load(open(INDEX, encoding="utf-8"))["words"] for t in w[4].split()]
-    hw, nw = [], []
+    hw, nw, shw = [], [], []
     for k in range(count):
         if k % 2:  # random, few kinds of sound
             kinds = rng.choice([2, 3, 4, 8, 30])
@@ -68,8 +68,13 @@ def main():
             p = edlib.align(chars(q), chars(u), task="path")
             same = sum(int(n) for n, op in re.findall(r"(\d+)([=XID])", p["cigar"] or "") if op == "=")
             nw.append({"q": q, "t": u, "d": p["editDistance"], "same": same})
-    json.dump({"hw": hw, "nw": nw}, open(out, "w"))
-    print(f"{len(hw)} HW cases, {len(nw)} NW cases -> {out}")
+        if q and t:  # prefix: a query read on from the start of a text (as Locator.read_on, a little before it too)
+            b = max(0, rng.randrange(len(t)) - rng.randrange(0, 12))
+            u = t[b:b + 2 * len(q) + 12]
+            p = edlib.align(chars(q), chars(u), mode="SHW", task="locations")
+            shw.append({"q": q, "t": u, "d": p["editDistance"], "used": max(e for _, e in p["locations"]) + 1})
+    json.dump({"hw": hw, "nw": nw, "shw": shw}, open(out, "w"))
+    print(f"{len(hw)} HW cases, {len(nw)} NW cases, {len(shw)} SHW cases -> {out}")
 
 
 if __name__ == "__main__":

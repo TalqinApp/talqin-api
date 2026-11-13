@@ -1,9 +1,11 @@
-// The two edlib alignments that talqin/locate.py uses, written to give exactly edlib's answers (edlib 1.3.9; the
+// The three edlib alignments that talqin/locate.py uses, written to give exactly edlib's answers (edlib 1.3.9; the
 // Dart copy of packages/tracker/src/edlib.ts, checked against Python's edlib by test/edlib_parity.dart):
-//   hw:  where a query fits best inside a stretch of text ("HW" mode, task "locations"): the edit distance and
-//        every best place, as (start, end) with the end inclusive, in edlib's order;
-//   fit: how a query lines up with a whole text ("NW" mode, task "path"): the edit distance and the number of
-//        sounds matched exactly on edlib's path.
+//   hw:     where a query fits best inside a stretch of text ("HW" mode, task "locations"): the edit distance and
+//           every best place, as (start, end) with the end inclusive, in edlib's order;
+//   fit:    how a query lines up with a whole text ("NW" mode, task "path"): the edit distance and the number of
+//           sounds matched exactly on edlib's path;
+//   prefix: how a query lines up with the start of a text ("SHW" mode, task "locations"): the edit distance and how
+//           far into the text its last best place ends.
 // Sounds are small integers (one per sound of the model's alphabet).
 //
 // Native only (phones, computers): blocks of 64 bits, as edlib itself, in Dart's 64-bit integers.
@@ -183,4 +185,35 @@ int startOf(Uint8List q, Uint8List text, int lo, int end, int dist) {
     }
   }
   return (dist, same - dist);
+}
+
+/// edlib's "SHW" (prefix): q against the start of t, t's end free. The edit distance, and how many sounds of t the best
+/// alignment uses (the most, when several are as good: the reciter is taken as far on as what was heard allows).
+(int, int) prefix(Uint8List q, Uint8List t) {
+  final m = q.length, n = t.length;
+  var prev = Int32List(n + 1), cur = Int32List(n + 1);
+  for (var j = 0; j <= n; j++) {
+    prev[j] = j;
+  }
+  for (var i = 1; i <= m; i++) {
+    final qi = q[i - 1];
+    cur[0] = i;
+    for (var j = 1; j <= n; j++) {
+      final diag = prev[j - 1] + (qi == t[j - 1] ? 0 : 1);
+      final up = prev[j] + 1;
+      final left = cur[j - 1] + 1;
+      cur[j] = diag < up ? (diag < left ? diag : left) : (up < left ? up : left);
+    }
+    final swap = prev;
+    prev = cur;
+    cur = swap;
+  }
+  var d = prev[0], used = 0;
+  for (var j = 1; j <= n; j++) {
+    if (prev[j] <= d) {
+      d = prev[j];
+      used = j;
+    }
+  }
+  return (d, used);
 }

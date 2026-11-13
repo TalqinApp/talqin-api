@@ -75,6 +75,31 @@ class Locator:
                 out.append(p)
         return sorted(out, key=lambda p: -p.score)[:k]
 
+    def read_on(self, q, pos):
+        """Place of q read on from sound `pos`, where the reciter was (or from a word or two before it: said again
+        after a breath): q lined up with the words from there, as far on as it goes (edlib's prefix mode, "SHW"; on
+        a tie, the furthest end). A phrase that reads on fits it whatever other places share its words, so the live
+        marker can follow while follow is unsure or hears too little in its last seconds. None at the end of the
+        Quran."""
+        stream, tok_word, word_start = self.q.stream, self.q.tok_word, self.q.word_start
+        if not q or pos >= len(stream):
+            return None
+        w = tok_word[pos]
+        best = None  # edit distance, first sound, last sound
+        for back in (0, 1, 2):
+            if w - back < 0:
+                break
+            start = word_start[w - back]
+            m = edlib.align(q, stream[start:start + 2 * len(q) + 12], mode="SHW", task="locations")
+            used = max(e for _, e in m["locations"]) + 1
+            if best is None or m["editDistance"] < best[0]:  # going back must fit better
+                best = (m["editDistance"], start, start + max(used, 1) - 1)
+        d, start, end = best
+        w0, w1 = tok_word[start], tok_word[end]
+        if w1 > w0 and 2 * (end - word_start[w1] + 1) < len(self.q.toks[w1]):
+            w1 -= 1  # less than half of the last word heard yet
+        return Place(round(1 - d / len(q), 3), w0, w1)
+
     def follow(self, q, pos):
         """Place of q when the reciter was last at sound `pos`: reading on wins unless going back fits clearly
         better (a repeat), because nearby ayahs share phrases. Among places that fit exactly as well, the

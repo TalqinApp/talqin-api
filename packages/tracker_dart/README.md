@@ -4,8 +4,8 @@ Follows a Quran recitation on a phone: the Dart copy of `@talqin/tracker` (`../t
 It gives exactly the same answers as the TypeScript copy and the server's own search (`talqin/locate.py`), checked
 case by case and clip by clip (below). Plain Dart, no Flutter: its tests run with `dart`.
 
-- `lib/src/edlib.dart`: the two edlib alignments the search uses (64-bit blocks, as edlib itself).
-- `lib/src/locate.dart`: `talqin/locate.py` (follow, candidates, clear).
+- `lib/src/edlib.dart`: the three edlib alignments the search uses (64-bit blocks, as edlib itself).
+- `lib/src/locate.dart`: `talqin/locate.py` (follow, read on, candidates, clear).
 - `lib/src/sounds.dart`: the Quran as sounds, as the server sends it (`GET /v1/riwayat/{id}/sounds`).
 - `lib/src/hearing.dart`: the streaming model through a recognizer the app gives (sherpa-onnx's, in talqin-mobile).
 - `lib/src/tracker.dart`: the server's live rules (`talqin/session.py`): the marker, the words just said, finding the

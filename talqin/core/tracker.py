@@ -4,7 +4,8 @@ exactly as the devices follow themselves. talqin/core/test_trace.py checks it ag
 
 Same rules and thresholds as session.py's live tracking (the marker, the words just said, finding the ayah), on the
 streaming model's sounds; phrases are cut at pauses by vad.py's loudness rule, with the model's own sounds standing
-in for silero.
+in for silero. One more: when the place is unsure, or the last seconds were heard too unclearly, the whole phrase is
+read on from where the reciter was (locate.py's read_on).
 """
 import bisect
 import math
@@ -30,6 +31,8 @@ MIN_S = 0.6  # live: a phrase shorter than this is not looked at yet (session.in
 LIVE_S = 4  # live: the last seconds placed near where the reciter was, then TAIL_S if that was not sure
 TAIL_S = 8
 FIND_EVERY_S = 0.6  # live, place unknown (or lost): how often the whole Quran is searched
+READ_ON = 0.5  # live: unsure, or heard too unclearly in the last seconds: the phrase read on from where the reciter
+# was, when it fits at least this well (1 - edits per heard sound)
 LOST_S = 1.5  # live: the place not found near the reciter for this long, the whole Quran is searched as they speak
 BACK_S = 0.2  # following: voice back this long after a pause (not a click) moves the marker to the next word
 ELSEWHERE_SOUNDS = 20  # another surah is offered only for a phrase this long...
@@ -249,7 +252,9 @@ class Tracker:
     def live(self):
         """session.interim: the marker while the reciter speaks, or the likely ayahs while the place is unknown; the
         place not found near the reciter for LOST_S (another surah, or a wrong place picked), the whole Quran is
-        searched."""
+        searched. When the place near the reciter is unsure, or their last seconds were heard too unclearly (a room's
+        echo, noise), the whole phrase is read on from where they were (Locator.read_on), so the marker goes on with
+        them."""
         now = self.heard_s
         if now - self.piece_t0 < MIN_S:
             return []
@@ -261,6 +266,15 @@ class Tracker:
                 p = self.loc.follow(q, self.pos) if len(q) >= 4 else None
                 if (p is not None and p.score >= 0.55 and not p.maybe) or len(tail) == len(self.piece):
                     break
+            if p is None or p.score < 0.55 or p.maybe:
+                every = self.codes(self.piece)
+                r = self.loc.read_on(every, self.pos) if len(every) >= 4 else None
+                if r is not None and r.score >= READ_ON:
+                    self.known_at = now
+                    self.shown = self.last_word = r.w1
+                    skipped = self.loc.skipped(every, r.w0, r.w1)
+                    return [{"type": "interim", "word": r.w1, "said": [r.w0, r.w1],
+                             **({"skipped": skipped} if skipped else {})}, *self.place(r.w0, r.w1)]
             if p is None or p.score < 0.55:
                 return self.search(now) if now - self.known_at >= LOST_S else []
             self.known_at = now

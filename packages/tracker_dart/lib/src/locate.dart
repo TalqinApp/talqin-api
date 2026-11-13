@@ -128,6 +128,29 @@ class Locator {
     return out.take(k).toList();
   }
 
+  /// Place of q read on from sound [pos], where the reciter was (or from a word or two before it: said again after a
+  /// breath): q lined up with the words from there, as far on as it goes. A phrase that reads on fits it whatever other
+  /// places share its words, so the marker can follow while follow is unsure or hears too little in its last seconds.
+  /// Null at the end of the Quran.
+  Place? readOn(Uint8List q, int pos) {
+    final stream = s.stream, tokWord = s.tokWord, wordStart = s.wordStart, wordLen = s.wordLen;
+    if (q.isEmpty || pos >= stream.length) return null;
+    final w = tokWord[pos];
+    (int, int, int)? best; // edit distance, first sound, last sound
+    for (var back = 0; back <= 2 && w - back >= 0; back++) {
+      final start = wordStart[w - back];
+      final t = Uint8List.sublistView(stream, start, math.min(stream.length, start + 2 * q.length + 12));
+      final (d, used) = prefix(q, t);
+      // going back must fit better
+      if (best == null || d < best.$1) best = (d, start, start + (used > 1 ? used : 1) - 1);
+    }
+    final (d, start, end) = best!;
+    final w0 = tokWord[start];
+    var w1 = tokWord[end];
+    if (w1 > w0 && 2 * (end - wordStart[w1] + 1) < wordLen[w1]) w1--; // less than half of the last word heard yet
+    return Place(score: round3(1 - d / q.length), w0: w0, w1: w1);
+  }
+
   /// Place of q when the reciter was last at sound [pos]: reading on wins unless going back fits clearly better (a
   /// repeat), because nearby ayahs share phrases. Among places that fit exactly as well, the nearest to [pos]. When
   /// other places fit as well or nearly, `maybe` lists them (the last word at each, nearest first).

@@ -25,6 +25,8 @@ const double _minS = 0.6; // live: a phrase shorter than this is not looked at y
 const double _liveS = 4; // live: the last seconds placed near where the reciter was, then _tailS if that was not sure
 const double _tailS = 8;
 const double _findEveryS = 0.6; // live, place unknown (or lost): how often the whole Quran is searched
+const double _readOn = 0.5; // live: unsure, or heard too unclearly in the last seconds: the phrase read on from where
+// the reciter was, when it fits at least this well (1 - edits per heard sound)
 const double _lostS = 1.5; // live: the place not found near the reciter for this long, the whole Quran is searched
 const double _backS = 0.2; // following: voice back this long after a pause (not a click) moves the marker to the next word
 const int _elsewhereSounds = 20; // another surah is offered only for a phrase this long...
@@ -269,6 +271,8 @@ class Tracker {
 
   /// session.interim: the marker while the reciter speaks, or the likely ayahs while the place is unknown; the place
   /// not found near the reciter for [_lostS] (another surah, or a wrong place picked), the whole Quran is searched.
+  /// When the place near the reciter is unsure, or their last seconds were heard too unclearly (a room's echo, noise),
+  /// the whole phrase is read on from where they were ([Locator.readOn]), so the marker goes on with them.
   List<Message> _live() {
     final now = _heardS;
     if (now - _pieceT0 < _minS) return const [];
@@ -280,6 +284,19 @@ class Tracker {
         q = _codes(tail);
         p = q.length >= 4 ? loc.follow(q, _pos!) : null;
         if ((p != null && p.score >= 0.55 && p.maybe.isEmpty) || tail.length == _piece.length) break;
+      }
+      if (p == null || p.score < 0.55 || p.maybe.isNotEmpty) {
+        final all = _codes(_piece);
+        final r = all.length >= 4 ? loc.readOn(all, _pos!) : null;
+        if (r != null && r.score >= _readOn) {
+          _knownAt = now;
+          _shown = _lastWord = r.w1;
+          final skipped = loc.skipped(all, r.w0, r.w1);
+          return [
+            Interim(word: r.w1, hasSaid: true, said: (r.w0, r.w1), skipped: skipped.isEmpty ? null : skipped),
+            ..._place(r.w0, r.w1),
+          ];
+        }
       }
       if (p == null || p.score < 0.55) return now - _knownAt >= _lostS ? _search(now) : const [];
       _knownAt = now;

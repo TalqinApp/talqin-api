@@ -1,6 +1,6 @@
 // Where in the Quran: talqin/locate.py, line for line, on the device. Same scores, same thresholds, same tie-breaks
 // (test/replay_follow.ts checks it gives the server's answers on thousands of recorded pieces).
-import { fit, hw, hwEnds, Query, startOf } from './edlib'
+import { fit, hw, hwEnds, prefix, Query, startOf } from './edlib'
 import type { Sounds } from './sounds'
 
 export const BACK = 600 // follow window, in sounds around where the reciter was (about 80 words each way)
@@ -96,6 +96,27 @@ export class Locator {
       if (!out.some((o) => p.w0 <= o.w1 && o.w0 <= p.w1)) out.push(p)
     }
     return out.sort((x, y) => y.score - x.score).slice(0, k)
+  }
+
+  /** Place of q read on from sound [pos], where the reciter was (or from a word or two before it: said again after a
+   * breath): q lined up with the words from there, as far on as it goes. A phrase that reads on fits it whatever
+   * other places share its words, so the marker can follow while follow is unsure or hears too little in its last
+   * seconds. Null at the end of the Quran. */
+  readOn(q: Uint8Array, pos: number): Place | null {
+    const { stream, tokWord, wordStart, wordLen } = this.s
+    if (!q.length || pos >= stream.length) return null
+    const w = tokWord[pos]
+    let best: [number, number, number] | null = null // edit distance, first sound, last sound
+    for (let back = 0; back <= 2 && w - back >= 0; back++) {
+      const start = wordStart[w - back]
+      const [d, used] = prefix(q, stream.subarray(start, Math.min(stream.length, start + 2 * q.length + 12)))
+      if (best === null || d < best[0]) best = [d, start, start + Math.max(used, 1) - 1] // going back must fit better
+    }
+    const [d, start, end] = best!
+    const w0 = tokWord[start]
+    let w1 = tokWord[end]
+    if (w1 > w0 && 2 * (end - wordStart[w1] + 1) < wordLen[w1]) w1-- // less than half of the last word heard yet
+    return { score: round3(1 - d / q.length), w0, w1, maybe: [] }
   }
 
   /** Place of q when the reciter was last at sound `pos`: reading on wins unless going back fits clearly better (a

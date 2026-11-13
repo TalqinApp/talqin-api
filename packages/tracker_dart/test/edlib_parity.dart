@@ -37,7 +37,14 @@ void main(List<String> args) {
     if (d != c['d'] || s != (c['same'] as int) - (c['d'] as int)) show('NW', c, {'d': d, 'same': s + d});
   }
   final nwMs = watch.elapsedMilliseconds;
-  print('${hwCases.length} HW cases ($hwMs ms), ${nwCases.length} NW cases ($nwMs ms): '
-      '${bad > 0 ? '$bad DIFFERENT' : 'all the same as edlib'}');
+  watch.reset();
+  final shwCases = cases['shw'] as List;
+  for (final c in shwCases.cast<Map<String, dynamic>>()) {
+    final (d, used) = prefix(_bytes(c['q']), _bytes(c['t']));
+    if (d != c['d'] || used != c['used']) show('SHW', c, {'d': d, 'used': used});
+  }
+  final shwMs = watch.elapsedMilliseconds;
+  print('${hwCases.length} HW cases ($hwMs ms), ${nwCases.length} NW cases ($nwMs ms), ${shwCases.length} SHW cases '
+      '($shwMs ms): ${bad > 0 ? '$bad DIFFERENT' : 'all the same as edlib'}');
   exit(bad > 0 ? 1 : 0);
 }

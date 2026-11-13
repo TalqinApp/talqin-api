@@ -1,9 +1,11 @@
-// The two edlib alignments that talqin/locate.py uses, written to give exactly edlib's answers (edlib 1.3.9,
+// The three edlib alignments that talqin/locate.py uses, written to give exactly edlib's answers (edlib 1.3.9,
 // checked against Python's edlib on random and real cases by test/edlib_parity.ts):
-//   hw:  where a query fits best inside a stretch of text ("HW" mode, task "locations"): the edit distance and
-//        every best place, as (start, end) with the end inclusive, in edlib's order;
-//   fit: how a query lines up with a whole text ("NW" mode, task "path"): the edit distance and the number of
-//        sounds matched exactly on edlib's path.
+//   hw:     where a query fits best inside a stretch of text ("HW" mode, task "locations"): the edit distance and
+//           every best place, as (start, end) with the end inclusive, in edlib's order;
+//   fit:    how a query lines up with a whole text ("NW" mode, task "path"): the edit distance and the number of
+//           sounds matched exactly on edlib's path;
+//   prefix: how a query lines up with the start of a text ("SHW" mode, task "locations"): the edit distance and how
+//           far into the text its last best place ends.
 // Sounds are small integers (one per sound of the model's alphabet).
 
 const BLOCK = 32 // bits per block (edlib uses 64; the scores, and so the places, do not depend on it)
@@ -148,4 +150,36 @@ export function fit(q: Uint8Array, t: Uint8Array): [number, number] {
     }
   }
   return [dist, same - dist]
+}
+
+/** edlib's "SHW" (prefix): q against the start of t, t's end free. The edit distance, and how many sounds of t the
+ * best alignment uses (the most, when several are as good: the reciter is taken as far on as what was heard allows). */
+export function prefix(q: Uint8Array, t: Uint8Array): [number, number] {
+  const m = q.length
+  const n = t.length
+  let prev = new Int32Array(n + 1)
+  let cur = new Int32Array(n + 1)
+  for (let j = 0; j <= n; j++) prev[j] = j
+  for (let i = 1; i <= m; i++) {
+    const qi = q[i - 1]
+    cur[0] = i
+    for (let j = 1; j <= n; j++) {
+      const diag = prev[j - 1] + (qi === t[j - 1] ? 0 : 1)
+      const up = prev[j] + 1
+      const left = cur[j - 1] + 1
+      cur[j] = diag < up ? (diag < left ? diag : left) : up < left ? up : left
+    }
+    const swap = prev
+    prev = cur
+    cur = swap
+  }
+  let d = prev[0]
+  let used = 0
+  for (let j = 1; j <= n; j++) {
+    if (prev[j] <= d) {
+      d = prev[j]
+      used = j
+    }
+  }
+  return [d, used]
 }

@@ -22,6 +22,8 @@ const MIN_S = 0.6 // live: a phrase shorter than this is not looked at yet (sess
 const LIVE_S = 4 // live: the last seconds placed near where the reciter was, then TAIL_S if that was not sure
 const TAIL_S = 8
 const FIND_EVERY_S = 0.6 // live, place unknown (or lost): how often the whole Quran is searched
+const READ_ON = 0.5 // live: unsure, or heard too unclearly in the last seconds: the phrase read on from where the
+// reciter was, when it fits at least this well (1 - edits per heard sound)
 const LOST_S = 1.5 // live: the place not found near the reciter for this long, the whole Quran is searched as they speak
 const BACK_S = 0.2 // following: voice back this long after a pause (not a click) moves the marker to the next word
 const ELSEWHERE_SOUNDS = 20 // another surah is offered only for a phrase this long...
@@ -253,7 +255,9 @@ export class Tracker {
   }
 
   /** session.interim: the marker while the reciter speaks, or the likely ayahs while the place is unknown; the place
-   * not found near the reciter for LOST_S (another surah, or a wrong place picked), the whole Quran is searched. */
+   * not found near the reciter for LOST_S (another surah, or a wrong place picked), the whole Quran is searched. When
+   * the place near the reciter is unsure, or their last seconds were heard too unclearly (a room's echo, noise), the
+   * whole phrase is read on from where they were (Locator.readOn), so the marker goes on with them. */
   private live(): Out[] {
     const now = this.heardS
     if (now - this.pieceT0 < MIN_S) return []
@@ -265,6 +269,16 @@ export class Tracker {
         q = this.codes(tail)
         p = q.length >= 4 ? this.loc.follow(q, this.pos) : null
         if ((p !== null && p.score >= 0.55 && !p.maybe.length) || tail.length === this.piece.length) break
+      }
+      if (p === null || p.score < 0.55 || p.maybe.length) {
+        const all = this.codes(this.piece)
+        const r = all.length >= 4 ? this.loc.readOn(all, this.pos) : null
+        if (r !== null && r.score >= READ_ON) {
+          this.knownAt = now
+          this.shown = this.lastWord = r.w1
+          const skipped = this.loc.skipped(all, r.w0, r.w1)
+          return [{ type: 'interim', word: r.w1, said: [r.w0, r.w1], ...(skipped.length ? { skipped } : {}) }, ...this.place(r.w0, r.w1)]
+        }
       }
       if (p === null || p.score < 0.55) return now - this.knownAt >= LOST_S ? this.search(now) : []
       this.knownAt = now

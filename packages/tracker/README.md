@@ -5,8 +5,8 @@ Quran by the same search as the Talqin API's server (`talqin/locate.py`), so the
 the phrases are placed without the server. Used by talqin-web. talqin-mobile uses its Dart copy, `../tracker_dart`:
 a change here goes there too (and into the Python), and the tests below show they still agree.
 
-- `edlib.ts`: the two edlib alignments the search uses, giving exactly edlib's answers.
-- `locate.ts`: `talqin/locate.py`, line for line (follow, candidates, clear).
+- `edlib.ts`: the three edlib alignments the search uses, giving exactly edlib's answers.
+- `locate.ts`: `talqin/locate.py`, line for line (follow, read on, candidates, clear).
 - `sounds.ts`: the Quran as sounds, as the server sends it (`GET /v1/riwayat/{id}/sounds`).
 - `hearing.ts`: the streaming model through sherpa-onnx's recognizer API: audio in, sounds with their times out.
 - `tracker.ts`: the server's live rules (`talqin/session.py`): the marker, the words just said, finding the ayah, the
