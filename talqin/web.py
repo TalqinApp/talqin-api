@@ -1,10 +1,11 @@
-"""What both servers' addresses share (talqin.api, the judge, and talqin.core): answers packed once, and which web
-pages may open a recitation."""
+"""What both servers' addresses share (talqin.api, the judge, and talqin.core): answers packed once, which web pages
+may open a recitation, and a recitation's messages read from its WebSocket."""
 import gzip
 import hashlib
 import json
 from urllib.parse import urlsplit
 
+import numpy as np
 from fastapi import HTTPException
 from fastapi.responses import Response
 
@@ -38,3 +39,37 @@ def allowed(socket):
     if not origin or "*" in config.ORIGINS:
         return True
     return urlsplit(origin).netloc == socket.headers.get("host") or origin.rstrip("/") in config.ORIGINS
+
+
+# The audio formats a recitation's binary frames may come in (RiwayahInfo's "audio"): 16 kHz mono, float32 (the
+# default), or 16-bit little-endian PCM when the start message says "audio": "int16" (half the traffic).
+AUDIO = ["float32", "int16"]
+
+
+def pcm(frame, int16):
+    """A binary frame's audio as float32: 16-bit PCM read as int16 / 32768, else float32 as it is. The same samples
+    either way (a 16-bit microphone's int16 / 32768 is exact in float32), so the same verdicts."""
+    if int16:
+        return np.frombuffer(frame, "<i2", len(frame) // 2).astype(np.float32) / 32768
+    return np.frombuffer(frame, "<f4", len(frame) // 4).copy()
+
+
+async def feed(socket, inbox):
+    """A recitation's messages, from its WebSocket into its session's [inbox] until the client goes: ("control", the
+    message) for text, ("audio", float32 samples) for binary frames (in the format the last start message asked for),
+    then ("close", None)."""
+    int16 = False
+    try:
+        while True:
+            msg = await socket.receive()
+            if msg["type"] == "websocket.disconnect":
+                break
+            if msg.get("bytes") is not None:
+                inbox.put(("audio", pcm(msg["bytes"], int16)))
+            elif msg.get("text"):
+                control = json.loads(msg["text"])
+                if control.get("type") == "start":
+                    int16 = control.get("audio") == "int16"  # missing: float32, as apps sent before
+                inbox.put(("control", control))
+    finally:
+        inbox.put(("close", None))

@@ -11,15 +11,13 @@ The addresses from before /v1 (/api/...) answer for the default riwayah, for pag
 none is left.
 """
 import asyncio
-import json
 import threading
 
-import numpy as np
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse, Response
 
 from ..session import Session
-from ..web import allowed, packed, send_packed  # noqa: F401  (packed: app.py takes it from here)
+from ..web import AUDIO, allowed, feed, packed, send_packed  # noqa: F401  (packed: app.py takes it from here)
 
 router = APIRouter()
 engines = {}  # riwayah id -> Engine, the default riwayah first (filled at startup)
@@ -36,7 +34,7 @@ def info(e):
     r, ear = e.riwayah, e.ear
     return {"id": r.id, "name": r.name, "short": r.short,
             "model": {"name": ear.name, "device": ear.device, "int8": ear.int8},
-            "stream": e.stream.info() if e.stream else None}
+            "stream": e.stream.info() if e.stream else None, "audio": AUDIO}
 
 
 @router.get("/v1/riwayat")
@@ -86,17 +84,7 @@ async def recite(socket: WebSocket, rid: str):
 
     session = Session(engines[rid], send)
     threading.Thread(target=session.run, daemon=True).start()
-    try:
-        while True:
-            msg = await socket.receive()
-            if msg["type"] == "websocket.disconnect":
-                break
-            if msg.get("bytes") is not None:
-                session.inbox.put(("audio", np.frombuffer(msg["bytes"], np.float32).copy()))
-            elif msg.get("text"):
-                session.inbox.put(("control", json.loads(msg["text"])))
-    finally:
-        session.inbox.put(("close", None))
+    await feed(socket, session.inbox)
 
 
 # The addresses from before /v1, for the default riwayah (pages built before talqin-web).

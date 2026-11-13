@@ -19,10 +19,11 @@ A riwayah is named by its id: `warsh` for now (see `talqin/riwayat/`).
 | `.../v1/me/...` | The production server: each signed-in reader's progress (below) |
 
 - `quran` and `sounds` are sent gzipped with an ETag: a client that has them already gets "304 not modified".
-- `RiwayahInfo`: `{id, name, short, model: {name, device, int8}, mistakes, stream}`. `stream` is null without a
+- `RiwayahInfo`: `{id, name, short, model: {name, device, int8}, mistakes, stream, audio}`. `stream` is null without a
   streaming model, else `{name, version, size, model, tokens}`, `model` and `tokens` being the paths of its two files
   on this server. `mistakes`: whether this server can check mistakes (false on the production server until the judging
-  server is there; missing from older servers, which always can).
+  server is there; missing from older servers, which always can). `audio`: the formats a recitation's audio may come
+  in, `["float32", "int16"]` (missing from older servers, which read float32 only).
 - Web pages at other addresses may call the API when they are listed in `TALQIN_ORIGINS` (CORS, and the same check for
   the WebSocket). A page at the API's own address (behind the same proxy) is always allowed, and so is an app (it
   sends no `Origin`).
@@ -47,14 +48,16 @@ keeps only the account's id (uid). 401: no valid sign-in; 503: this server keeps
 
 The client opens the WebSocket, sends `start`, then the audio as binary frames (16 kHz, mono, float32, any length;
 the page sends 0.1 s at a time from the microphone, 1 s at a time from a file), then `stop`. The server answers as it
-hears.
+hears. With `"audio": "int16"` in `start` (to a server whose `RiwayahInfo.audio` has it), the frames are 16-bit
+little-endian PCM instead, read as int16 / 32768: half the traffic, the same samples from a 16-bit microphone, so the
+same verdicts. Without it, float32 as before (older apps). Each `start` sets the format for the frames after it.
 
 ### Client to server
 
 | Message | Meaning |
 |---|---|
-| `{"type": "start", "source": "mic" \| "file", "word": w \| null, "check": true \| false, "tracker": "device"}` | A new recitation. `word`: the first word (index in the whole Quran, a basmala word too), or null to find the place. `check`: judge every word (reciting from memory); false only follows the place. `tracker`: the device follows the reciter itself (mic only, below). |
-| binary frame | Audio |
+| `{"type": "start", "source": "mic" \| "file", "word": w \| null, "check": true \| false, "tracker": "device", "audio": "int16"}` | A new recitation. `word`: the first word (index in the whole Quran, a basmala word too), or null to find the place. `check`: judge every word (reciting from memory); false only follows the place. `tracker`: the device follows the reciter itself (mic only, below). `audio`: the frames are 16-bit PCM (optional; float32 without it). |
+| binary frame | Audio (float32, or 16-bit PCM after a start with `"audio": "int16"`) |
 | `{"type": "stop"}` | The end: the last phrase is judged, then `done` |
 | `{"type": "seek", "word": w}` | The reciter is about to say word `w` (picked from the candidates, or tapped) |
 | `{"type": "place", "t": s, "w0": w, "w1": w, "found": true}` | With `tracker: device`: where the device heard the reciter (words `w0`..`w1`, at second `s` of the audio); `found` when it just found the place |

@@ -88,11 +88,20 @@ export interface RiwayahInfo {
   model: { name: string; device: string; int8: boolean } // the judging model
   mistakes?: boolean // the server can check mistakes (false: its judging model is not there yet; missing: it can)
   stream: StreamInfo | null // null: the server follows the reciter itself
+  audio?: ('float32' | 'int16')[] // the formats a recitation's audio may come in (missing: float32 only)
 }
 
-/** Client -> server, on WS /v1/riwayat/{id}/recite (audio goes as binary frames: 16 kHz float32). */
+/** Client -> server, on WS /v1/riwayat/{id}/recite (audio goes as binary frames: 16 kHz float32, or 16-bit
+ * little-endian PCM after a start with audio: 'int16', to a server whose RiwayahInfo.audio has it). */
 export type ClientMessage =
-  | { type: 'start'; source: 'mic' | 'file'; word: number | null; check?: boolean; tracker?: 'device' }
+  | {
+      type: 'start'
+      source: 'mic' | 'file'
+      word: number | null
+      check?: boolean
+      tracker?: 'device'
+      audio?: 'int16' // binary frames as 16-bit PCM (default float32)
+    }
   | { type: 'stop' }
   | { type: 'seek'; word: number }
   | { type: 'place'; t: number; w0: number; w1: number; found?: boolean } // where the device heard the reciter

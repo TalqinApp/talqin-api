@@ -21,7 +21,6 @@ import os
 import threading
 from contextlib import asynccontextmanager
 
-import numpy as np
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -30,7 +29,7 @@ from fastapi.responses import FileResponse
 from .. import config
 from ..riwayat import served
 from ..stream import StreamModel
-from ..web import allowed, packed, send_packed
+from ..web import AUDIO, allowed, feed, packed, send_packed
 from . import accounts, devices, recordings
 from .hearing import recognizer
 from .session import FollowSession
@@ -61,7 +60,7 @@ class Core:
         r = self.riwayah
         # "model": the judging model, none here (apps from before "mistakes" expect the field)
         return {"id": r.id, "name": r.name, "short": r.short, "model": {"name": "", "device": "", "int8": False},
-                "mistakes": False, "stream": self.stream.info()}
+                "mistakes": False, "stream": self.stream.info(), "audio": AUDIO}
 
 
 cores = {}  # riwayah id -> Core, the default riwayah first
@@ -160,17 +159,7 @@ def create_app():
 
         session = FollowSession(cores[rid], send)
         threading.Thread(target=session.run, daemon=True).start()
-        try:
-            while True:
-                msg = await socket.receive()
-                if msg["type"] == "websocket.disconnect":
-                    break
-                if msg.get("bytes") is not None:
-                    session.inbox.put(("audio", np.frombuffer(msg["bytes"], np.float32).copy()))
-                elif msg.get("text"):
-                    session.inbox.put(("control", json.loads(msg["text"])))
-        finally:
-            session.inbox.put(("close", None))
+        await feed(socket, session.inbox)
 
     return app
 

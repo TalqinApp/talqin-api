@@ -284,10 +284,19 @@ class PlaceMessage extends Message {
   Map<String, dynamic> toJson() => {'type': 'place', 't': t, 'w0': w0, 'w1': w1, if (found) 'found': true};
 }
 
-/// Client -> server, on WS /v1/riwayat/{id}/recite (audio goes as binary frames: 16 kHz float32).
+/// Client -> server, on WS /v1/riwayat/{id}/recite (audio goes as binary frames: 16 kHz float32, or 16-bit
+/// little-endian PCM after a start with [int16], to a server whose [RiwayahInfo.int16] says it reads it).
 abstract final class ClientMessage {
-  static Map<String, dynamic> start({required int? word, required bool check, bool device = false}) =>
-      {'type': 'start', 'source': 'mic', 'word': word, 'check': check, if (device) 'tracker': 'device'};
+  static Map<String, dynamic> start(
+          {required int? word, required bool check, bool device = false, bool int16 = false}) =>
+      {
+        'type': 'start',
+        'source': 'mic',
+        'word': word,
+        'check': check,
+        if (device) 'tracker': 'device',
+        if (int16) 'audio': 'int16',
+      };
   static Map<String, dynamic> stop() => {'type': 'stop'};
   static Map<String, dynamic> seek(int word) => {'type': 'seek', 'word': word};
   static Map<String, dynamic> serverTracks() => {'type': 'tracker', 'device': false};
@@ -362,6 +371,7 @@ class RiwayahInfo {
   final bool modelInt8;
   final bool mistakes; // the server can check mistakes (false: its judging model is not there yet)
   final StreamInfo? stream; // null: the server follows the reciter itself
+  final List<String> audio; // the formats a recitation's audio may come in (older servers: float32 only)
 
   const RiwayahInfo(
       {required this.id,
@@ -371,7 +381,11 @@ class RiwayahInfo {
       required this.modelDevice,
       required this.modelInt8,
       this.mistakes = true,
-      required this.stream});
+      required this.stream,
+      this.audio = const ['float32']});
+
+  /// The server reads 16-bit audio (start's "audio": "int16"): half the traffic.
+  bool get int16 => audio.contains('int16');
 
   factory RiwayahInfo.fromJson(Map<String, dynamic> j) {
     final m = j['model'] as Map;
@@ -384,6 +398,7 @@ class RiwayahInfo {
       modelInt8: m['int8'] as bool,
       mistakes: j['mistakes'] as bool? ?? true, // older servers always could
       stream: j['stream'] == null ? null : StreamInfo.fromJson(j['stream'] as Map<String, dynamic>),
+      audio: [for (final a in j['audio'] as List? ?? const ['float32']) a as String],
     );
   }
 
@@ -394,5 +409,6 @@ class RiwayahInfo {
         'model': {'name': modelName, 'device': modelDevice, 'int8': modelInt8},
         'mistakes': mistakes,
         'stream': stream?.toJson(),
+        'audio': audio,
       };
 }
