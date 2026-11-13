@@ -337,7 +337,23 @@ export class Tracker {
   }
 
   /** session.find: a clear place in the whole Quran (or in the scope's surahs), else with the phrases just before it. */
+  /** findIn, and again without a و and its vowel at the start of the phrase when that fits better: the model often
+   * writes one that was not said as a phrase begins (يا أيها heard as wa-ya ayyuha). */
   private find(q: Uint8Array, by: Scope = {}): [Place | null, Place[]] {
+    const full = this.findIn(q, by)
+    if (full[0] !== null || !this.leadW(q)) return full
+    const rest = this.findIn(q.subarray(2), by)
+    const better = rest[1].length > 0 && (full[1].length === 0 || rest[1][0].score > full[1][0].score)
+    return rest[0] !== null || better ? rest : full
+  }
+
+  /** The phrase starts with a و and a short vowel, and goes on past them. */
+  private leadW(q: Uint8Array): boolean {
+    const s = this.s
+    return q.length > 6 && q[0] === s.codeOf('w') && ['a', 'i', 'u'].some((v) => q[1] === s.codeOf(v))
+  }
+
+  private findIn(q: Uint8Array, by: Scope = {}): [Place | null, Place[]] {
     const scope: Scope = this.within !== null ? { ...by, within: this.within } : by
     const cands = this.loc.candidates(q, 5, scope)
     if (this.loc.clear(cands, q.length)) return [cands[0], cands]

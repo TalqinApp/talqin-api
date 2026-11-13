@@ -306,6 +306,17 @@ class Session:
             f"heard: {msg['heard']}", *flags, self.e.ear.memory())
 
     def find(self, q, only=None, skip=None):
+        """find_in, and again without a و and its vowel at the start of the phrase when that fits better: the model often
+        writes one that was not said as a phrase begins (يا أيها heard as wa-ya ayyuha)."""
+        full = self.find_in(q, only, skip)
+        char = self.e.quran.char
+        if full[0] is not None or not (len(q) > 6 and q[0] == char.get("w") and any(q[1] == char.get(v) for v in "aiu")):
+            return full
+        rest = self.find_in(q[2:], only, skip)
+        better = bool(rest[1]) and (not full[1] or rest[1][0].score > full[1][0].score)
+        return rest if rest[0] is not None or better else full
+
+    def find_in(self, q, only=None, skip=None):
         """Whole-Quran search (only in surah `only`, or in all but surah `skip`, when given): (a clear place or
         None, the candidates to show)."""
         L = self.e.loc

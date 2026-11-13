@@ -342,6 +342,20 @@ class Tracker:
                 *self.place(found.w0, found.w1, True)]
 
     def find(self, q, only=None, skip=None):
+        """find_in, and again without a و and its vowel at the start of the phrase when that fits better: the model often
+        writes one that was not said as a phrase begins (يا أيها heard as wa-ya ayyuha)."""
+        full = self.find_in(q, only, skip)
+        if full[0] is not None or not self.lead_w(q):
+            return full
+        rest = self.find_in(q[2:], only, skip)
+        better = bool(rest[1]) and (not full[1] or rest[1][0].score > full[1][0].score)
+        return rest if rest[0] is not None or better else full
+
+    def lead_w(self, q):
+        """The phrase starts with a و and a short vowel, and goes on past them."""
+        return len(q) > 6 and q[0] == self.s.code("w") and any(q[1] == self.s.code(v) for v in "aiu")
+
+    def find_in(self, q, only=None, skip=None):
         """session.find: a clear place in the whole Quran (only in surah `only`, or in all but surah `skip`), else with
         the phrases just before it."""
         cands = self.loc.candidates(q, 5, only=only, skip=skip, within=self.within)

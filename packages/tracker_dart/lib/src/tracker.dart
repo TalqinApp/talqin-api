@@ -367,7 +367,21 @@ class Tracker {
 
   /// session.find: a clear place in the whole Quran (or only in surah [only], or in all but surah [skip]), else with
   /// the phrases just before it.
+  /// _findIn, and again without a و and its vowel at the start of the phrase when that fits better: the model often
+  /// writes one that was not said as a phrase begins (يا أيها heard as wa-ya ayyuha).
   (Place?, List<Place>) _find(Uint8List q, {int? only, int? skip}) {
+    final full = _findIn(q, only: only, skip: skip);
+    if (full.$1 != null || !_leadW(q)) return full;
+    final rest = _findIn(Uint8List.sublistView(q, 2), only: only, skip: skip);
+    final better = rest.$2.isNotEmpty && (full.$2.isEmpty || rest.$2[0].score > full.$2[0].score);
+    return rest.$1 != null || better ? rest : full;
+  }
+
+  /// The phrase starts with a و and a short vowel, and goes on past them.
+  bool _leadW(Uint8List q) =>
+      q.length > 6 && q[0] == s.codeOf('w') && const ['a', 'i', 'u'].any((v) => q[1] == s.codeOf(v));
+
+  (Place?, List<Place>) _findIn(Uint8List q, {int? only, int? skip}) {
     final cands = loc.candidates(q, only: only, skip: skip, within: _within);
     if (loc.clear(cands, q.length)) return (cands[0], cands);
     if (_recent.isNotEmpty) {
