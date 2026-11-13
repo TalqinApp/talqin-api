@@ -137,6 +137,7 @@ class Tracker:
         self.back = []  # did the reciter go back after each guess?
         self.recent = []  # sounds of the last unplaced phrases, searched together with the next one
         self.home = None  # the reciter's surah: searched first when the place is lost
+        self.within = None  # sounds [lo, hi): a lesson's ayahs, the only ones searched
         self.settled = False  # a phrase was placed (or the place picked): another surah is only offered from now on
         self.piece = []  # the phrase being said
         self.piece_t0 = 0.0
@@ -148,9 +149,13 @@ class Tracker:
         self.offered = False  # another surah offered in this phrase already
         self.sent = ""  # the last place sent to the server
 
-    def start(self, word, opts):
-        """A new recitation, from word `word` (None: the place is unknown)."""
+    def start(self, word, opts, within=None):
+        """A new recitation, from word `word` (None: the place is unknown). `within`: a lesson's first and last word,
+        all that is searched (the reciter is taken nowhere else)."""
         self.opts = opts
+        self.within = (self.s.word_start[within[0]], self.s.after(within[1])) if within is not None else None
+        if within is not None and word is not None:
+            word = min(max(word, within[0]), within[1])
         self.piece = []
         self.loud = Loudness()
         self.last_token_t = -INF
@@ -212,6 +217,8 @@ class Tracker:
         w = self.shown if self.shown is not None else self.last_word  # the phrase before the pause is placed later
         if w is None or w + 1 >= self.s.n_words or sum(self.back[-4:]) >= 2:
             return []
+        if self.within is not None and self.s.word_start[w + 1] >= self.within[1]:
+            return []  # the lesson's end
         self.guessed = w + 1
         return [{"type": "interim", "next": w + 1}]
 
@@ -263,12 +270,12 @@ class Tracker:
             for secs in (LIVE_S, TAIL_S):
                 tail = [t for t in self.piece if t.t >= now - secs]
                 q = self.codes(tail)
-                p = self.loc.follow(q, self.pos) if len(q) >= 4 else None
+                p = self.loc.follow(q, self.pos, self.within) if len(q) >= 4 else None
                 if (p is not None and p.score >= 0.55 and not p.maybe) or len(tail) == len(self.piece):
                     break
             if p is None or p.score < 0.55 or p.maybe:
                 every = self.codes(self.piece)
-                r = self.loc.read_on(every, self.pos) if len(every) >= 4 else None
+                r = self.loc.read_on(every, self.pos, self.within) if len(every) >= 4 else None
                 if r is not None and r.score >= READ_ON:
                     self.known_at = now
                     if self.basmala_aside(r):
@@ -337,14 +344,14 @@ class Tracker:
     def find(self, q, only=None, skip=None):
         """session.find: a clear place in the whole Quran (only in surah `only`, or in all but surah `skip`), else with
         the phrases just before it."""
-        cands = self.loc.candidates(q, 5, only=only, skip=skip)
+        cands = self.loc.candidates(q, 5, only=only, skip=skip, within=self.within)
         if self.loc.clear(cands, len(q)):
             return cands[0], cands
         if self.recent:
             ctx = "".join(self.recent) + q
-            wide = self.loc.candidates(ctx, 5, only=only, skip=skip)
+            wide = self.loc.candidates(ctx, 5, only=only, skip=skip, within=self.within)
             if self.loc.clear(wide, len(ctx)):
-                return self.loc.follow(q, self.s.word_start[wide[0].w0]), wide
+                return self.loc.follow(q, self.s.word_start[wide[0].w0], self.within), wide
         return None, cands
 
     def istiadha_end(self, q):
@@ -386,7 +393,7 @@ class Tracker:
         return [msg, *out] if self.opts.pieces else out
 
     def judge(self, q, msg):
-        place = self.loc.follow(q, self.pos) if self.pos is not None else None
+        place = self.loc.follow(q, self.pos, self.within) if self.pos is not None else None
         if (place is None or place.score < 0.6) and not self.opts.find:
             if place is not None and (place.score < 0.45 or len(q) < 12):
                 place = None  # the page will give the place

@@ -4,8 +4,9 @@
 // the model start afresh. The other copy then gets the same sounds and must answer the same, piece by piece.
 // Run from packages/tracker/:  npm run test:trace -- <sherpa-onnx runtime dir> <model dir> <bundle dir> <trace.jsonl>
 //   (runtime and model as for test:live; bundle: sounds.json, words.json, recordings.json ([{name, first}]) and
-//   <name>.f32 for each). Each recording is followed three ways: alone with the place unknown, alone from its first
-//   word, and as when reciting from memory (the server judging). After each piece of audio the trace also keeps where
+//   <name>.f32 for each). Each recording is followed four ways: alone with the place unknown, alone from its first
+//   word, as when reciting from memory (the server judging), and as a lesson of its first 60 words (only they are
+//   searched; the recording goes on past them). After each piece of audio the trace also keeps where
 //   the page's marker is (steady.ts, fed the tracker's messages as the page feeds them) and the words said it shows.
 import { readFileSync, writeFileSync } from 'fs'
 import { createRequire } from 'module'
@@ -52,10 +53,14 @@ const lines: string[] = []
 for (const r of recordings) {
   const buf = readFileSync(join(bundle, `${r.name}.f32`))
   const audio = new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4)
-  for (const [how, word, opts] of [['auto', null, ALONE], ['given', r.first, ALONE], ['memorize', null, MEMORIZE]] as const) {
+  // ...and as a lesson: only its first 60 words searched (the recording goes on past them)
+  const lesson: [number, number] = [r.first, r.first + 59]
+  const runs = [['auto', null, ALONE, null], ['given', r.first, ALONE, null], ['memorize', null, MEMORIZE, null],
+    ['lesson', r.first, ALONE, lesson]] as const
+  for (const [how, word, opts, within] of runs) {
     hearing.begin()
-    tracker.start(word, opts)
-    lines.push(JSON.stringify({ rec: r.name, how, word, opts }))
+    tracker.start(word, opts, within)
+    lines.push(JSON.stringify({ rec: r.name, how, word, opts, ...(within ? { within } : {}) }))
     // the page's marker, as it starts a recitation from word (or with the place unknown)
     const steady = new Steady()
     let marker: Marker = { current: word !== null ? word - 1 : null, next: null, before: true }

@@ -31,10 +31,12 @@ export function round3(x: number): number {
 type Loc = [number, number]
 const before = (a: Loc, b: Loc) => a[0] - b[0] || a[1] - b[1]
 
-/** Where to search, by surah number: only one surah, or all but one. */
+/** Where to search, by surah number: only one surah, or all but one; and only within sounds [lo, hi) when given (a
+ * lesson's ayahs). */
 export interface Scope {
   only?: number
   skip?: number
+  within?: Loc
 }
 
 export class Locator {
@@ -44,9 +46,10 @@ export class Locator {
     return hw(Q, this.s.stream, lo, hi)
   }
 
-  /** Place of the words heard as q, found at sounds a..b of the stream. */
-  words(q: Uint8Array, a: number, b: number): Place {
+  /** Place of the words heard as q, found at sounds a..b of the stream (its words within sounds [within), if given). */
+  words(q: Uint8Array, a: number, b: number, within?: Loc): Place {
     const { tokWord, wordLen, wordStart, stream, nWords } = this.s
+    const [first, last] = within ? [tokWord[within[0]], tokWord[within[1] - 1]] : [0, nWords - 1]
     const hits = new Map<number, number>()
     for (let k = a; k <= b; k++) hits.set(tokWord[k], (hits.get(tokWord[k]) ?? 0) + 1)
     const all = [...hits.keys()].sort((x, y) => x - y)
@@ -58,7 +61,7 @@ export class Locator {
     for (const i of [-1, 0, 1]) for (const j of [-1, 0, 1]) ranges.push([ws[0] + i, ws[ws.length - 1] + j])
     let best: [number, number, number, number] | null = null
     for (const [x0, x1] of ranges) {
-      if (0 <= x0 && x0 <= x1 && x1 < nWords) {
+      if (first <= x0 && x0 <= x1 && x1 <= last) {
         const [d, s] = fit(q, stream.subarray(wordStart[x0], wordStart[x1] + wordLen[x1]))
         if (best === null || s > best[1]) best = [d, s, x0, x1]
       }
@@ -68,10 +71,13 @@ export class Locator {
 
   /** The k best places in the whole Quran (only in surah `only`, or in all but surah `skip`, when given), best first,
    * without overlaps. */
-  candidates(q: Uint8Array, k = 5, { only, skip }: Scope = {}): Place[] {
+  candidates(q: Uint8Array, k = 5, { only, skip, within }: Scope = {}): Place[] {
     const Q = new Query(q)
     const { stream } = this.s
-    const spans = this.s.spans.filter((_, i) => (only === undefined || i + 1 === only) && i + 1 !== skip)
+    const spans = this.s.spans
+      .filter((_, i) => (only === undefined || i + 1 === only) && i + 1 !== skip)
+      .map(([lo, hi]): Loc => (within ? [Math.max(lo, within[0]), Math.min(hi, within[1])] : [lo, hi]))
+      .filter(([lo, hi]) => lo < hi)
     // Every surah's best places, as locate.py, which keeps up to 6 of each and then the 4k best of all, by edit
     // distance, start and end. Starts are found only where they can matter (they cost a small alignment each).
     const bySpan = spans.map(([lo, hi]) => ({ lo, hi, ends: hwEnds(Q, stream, lo, hi) }))
@@ -92,7 +98,7 @@ export class Locator {
     found.sort((x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2])
     const out: Place[] = []
     for (const [, a, b] of found.slice(0, 4 * k)) {
-      const p = this.words(q, a, b)
+      const p = this.words(q, a, b, within)
       if (!out.some((o) => p.w0 <= o.w1 && o.w0 <= p.w1)) out.push(p)
     }
     return out.sort((x, y) => y.score - x.score).slice(0, k)
@@ -101,18 +107,20 @@ export class Locator {
   /** Place of q read on from sound [pos], where the reciter was (or from a word or two before it: said again after a
    * breath): q lined up with the words from there, as far on as it goes. A phrase that reads on fits it whatever
    * other places share its words, so the marker can follow while follow is unsure or hears too little in its last
-   * seconds. Null at the end of the Quran. */
-  readOn(q: Uint8Array, pos: number): Place | null {
+   * seconds. Only within sounds [within) when given (a lesson's ayahs). Null at the end of the Quran (or of within). */
+  readOn(q: Uint8Array, pos: number, within?: Loc): Place | null {
     const { stream, tokWord, wordStart, wordLen } = this.s
-    if (!q.length || pos >= stream.length) return null
+    const [lo, hi] = within ?? [0, stream.length]
+    if (!q.length || pos >= hi) return null
     const w = tokWord[pos]
     let best: [number, number, number] | null = null // edit distance, first sound, last sound
-    for (let back = 0; back <= 2 && w - back >= 0; back++) {
+    for (let back = 0; back <= 2 && w - back >= 0 && wordStart[w - back] >= lo; back++) {
       const start = wordStart[w - back]
-      const [d, used] = prefix(q, stream.subarray(start, Math.min(stream.length, start + 2 * q.length + 12)))
+      const [d, used] = prefix(q, stream.subarray(start, Math.min(hi, start + 2 * q.length + 12)))
       if (best === null || d < best[0]) best = [d, start, start + Math.max(used, 1) - 1] // going back must fit better
     }
-    const [d, start, end] = best!
+    if (best === null) return null
+    const [d, start, end] = best
     const w0 = tokWord[start]
     let w1 = tokWord[end]
     if (w1 > w0 && 2 * (end - wordStart[w1] + 1) < wordLen[w1]) w1-- // less than half of the last word heard yet
@@ -121,12 +129,13 @@ export class Locator {
 
   /** Place of q when the reciter was last at sound `pos`: reading on wins unless going back fits clearly better (a
    * repeat), because nearby ayahs share phrases. Among places that fit exactly as well, the nearest to `pos`. When
-   * other places fit as well or nearly, `maybe` lists them (the last word at each, nearest first). */
-  follow(q: Uint8Array, pos: number): Place {
+   * other places fit as well or nearly, `maybe` lists them (the last word at each, nearest first). Only within sounds
+   * [within) when given (a lesson's ayahs: the reciter's place is inside them). */
+  follow(q: Uint8Array, pos: number, within?: Loc): Place {
     const Q = new Query(q)
-    const n = this.s.stream.length
-    const lo = Math.max(0, pos - BACK)
-    const hi = Math.min(n, pos + FWD + 3 * q.length)
+    const [a, b] = within ?? [0, this.s.stream.length]
+    const lo = Math.max(a, pos - BACK)
+    const hi = Math.min(b, pos + FWD + 3 * q.length)
     const full = this.hw(Q, lo, hi)
     const fs = Math.max(lo, pos - 2)
     const fwd = fs < hi - Math.floor(q.length / 2) ? this.hw(Q, fs, hi) : full
@@ -143,7 +152,7 @@ export class Locator {
     const alike = [...locs, ...(d > full[0] ? full[1].slice(0, 1) : [])] // a place back fits a bit better: not sure
     const order = alike.map((loc, i) => [near(loc), i, loc] as const).sort((x, y) => before(x[0], y[0]) || x[1] - y[1])
     const ends = [...new Set(order.map(([, , loc]) => this.s.tokWord[loc[1]]))]
-    const place = this.words(q, best[0], best[1])
+    const place = this.words(q, best[0], best[1], within)
     place.maybe = ends.length > 1 ? ends.slice(0, 3) : []
     return place
   }

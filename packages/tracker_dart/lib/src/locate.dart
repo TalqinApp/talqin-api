@@ -58,9 +58,10 @@ class Locator {
 
   (int, List<Loc>) _hw(Query q, int lo, int hi) => hw(q, s.stream, lo, hi);
 
-  /// Place of the words heard as q, found at sounds a..b of the stream.
-  Place words(Uint8List q, int a, int b) {
+  /// Place of the words heard as q, found at sounds a..b of the stream (its words within sounds [within), if given).
+  Place words(Uint8List q, int a, int b, {(int, int)? within}) {
     final tokWord = s.tokWord, wordLen = s.wordLen, wordStart = s.wordStart, stream = s.stream, nWords = s.nWords;
+    final first = within != null ? tokWord[within.$1] : 0, last = within != null ? tokWord[within.$2 - 1] : nWords - 1;
     final hits = <int, int>{};
     for (var k = a; k <= b; k++) {
       hits[tokWord[k]] = (hits[tokWord[k]] ?? 0) + 1;
@@ -79,7 +80,7 @@ class Locator {
     }
     (int, int, int, int)? best;
     for (final (x0, x1) in ranges) {
-      if (0 <= x0 && x0 <= x1 && x1 < nWords) {
+      if (first <= x0 && x0 <= x1 && x1 <= last) {
         final (d, sc) = fit(q, Uint8List.sublistView(stream, wordStart[x0], wordStart[x1] + wordLen[x1]));
         if (best == null || sc > best.$2) best = (d, sc, x0, x1);
       }
@@ -89,12 +90,16 @@ class Locator {
 
   /// The k best places in the whole Quran (only in surah [only], or in all but surah [skip], when given), best first,
   /// without overlaps.
-  List<Place> candidates(Uint8List q, {int k = 5, int? only, int? skip}) {
+  List<Place> candidates(Uint8List q, {int k = 5, int? only, int? skip, (int, int)? within}) {
     final query = Query(q);
     final stream = s.stream;
     final spans = [
       for (var i = 0; i < s.spans.length; i++)
-        if ((only == null || i + 1 == only) && i + 1 != skip) s.spans[i]
+        if ((only == null || i + 1 == only) && i + 1 != skip)
+          if (within == null)
+            s.spans[i]
+          else if (math.max(s.spans[i].$1, within.$1) < math.min(s.spans[i].$2, within.$2))
+            (math.max(s.spans[i].$1, within.$1), math.min(s.spans[i].$2, within.$2))
     ];
     // Every surah's best places, as locate.py, which keeps up to 6 of each and then the 4k best of all, by edit
     // distance, start and end. Starts are found only where they can matter (they cost a small alignment each).
@@ -121,7 +126,7 @@ class Locator {
     found.sort((x, y) => x.$1 != y.$1 ? x.$1 - y.$1 : (x.$2 != y.$2 ? x.$2 - y.$2 : x.$3 - y.$3));
     final out = <Place>[];
     for (final (_, a, b) in found.take(4 * k)) {
-      final p = words(q, a, b);
+      final p = words(q, a, b, within: within);
       if (!out.any((o) => p.w0 <= o.w1 && o.w0 <= p.w1)) out.add(p);
     }
     stableSort<Place>(out, (x, y) => _sign(y.score - x.score)); // (not compareTo: -0.0 and 0.0 are equal here)
@@ -131,20 +136,22 @@ class Locator {
   /// Place of q read on from sound [pos], where the reciter was (or from a word or two before it: said again after a
   /// breath): q lined up with the words from there, as far on as it goes. A phrase that reads on fits it whatever other
   /// places share its words, so the marker can follow while follow is unsure or hears too little in its last seconds.
-  /// Null at the end of the Quran.
-  Place? readOn(Uint8List q, int pos) {
+  /// Only within sounds [within) when given (a lesson's ayahs). Null at the end of the Quran (or of within).
+  Place? readOn(Uint8List q, int pos, {(int, int)? within}) {
     final stream = s.stream, tokWord = s.tokWord, wordStart = s.wordStart, wordLen = s.wordLen;
-    if (q.isEmpty || pos >= stream.length) return null;
+    final (lo, hi) = within ?? (0, stream.length);
+    if (q.isEmpty || pos >= hi) return null;
     final w = tokWord[pos];
     (int, int, int)? best; // edit distance, first sound, last sound
-    for (var back = 0; back <= 2 && w - back >= 0; back++) {
+    for (var back = 0; back <= 2 && w - back >= 0 && wordStart[w - back] >= lo; back++) {
       final start = wordStart[w - back];
-      final t = Uint8List.sublistView(stream, start, math.min(stream.length, start + 2 * q.length + 12));
+      final t = Uint8List.sublistView(stream, start, math.min(hi, start + 2 * q.length + 12));
       final (d, used) = prefix(q, t);
       // going back must fit better
       if (best == null || d < best.$1) best = (d, start, start + (used > 1 ? used : 1) - 1);
     }
-    final (d, start, end) = best!;
+    if (best == null) return null;
+    final (d, start, end) = best;
     final w0 = tokWord[start];
     var w1 = tokWord[end];
     if (w1 > w0 && 2 * (end - wordStart[w1] + 1) < wordLen[w1]) w1--; // less than half of the last word heard yet
@@ -153,12 +160,13 @@ class Locator {
 
   /// Place of q when the reciter was last at sound [pos]: reading on wins unless going back fits clearly better (a
   /// repeat), because nearby ayahs share phrases. Among places that fit exactly as well, the nearest to [pos]. When
-  /// other places fit as well or nearly, `maybe` lists them (the last word at each, nearest first).
-  Place follow(Uint8List q, int pos) {
+  /// other places fit as well or nearly, `maybe` lists them (the last word at each, nearest first). Only within sounds
+  /// [within) when given (a lesson's ayahs: the reciter's place is inside them).
+  Place follow(Uint8List q, int pos, {(int, int)? within}) {
     final query = Query(q);
-    final n = s.stream.length;
-    final lo = math.max(0, pos - back);
-    final hi = math.min(n, pos + fwd + 3 * q.length);
+    final (a, b) = within ?? (0, s.stream.length);
+    final lo = math.max(a, pos - back);
+    final hi = math.min(b, pos + fwd + 3 * q.length);
     final full = _hw(query, lo, hi);
     final fs = math.max(lo, pos - 2);
     final forward = fs < hi - q.length ~/ 2 ? _hw(query, fs, hi) : full;
@@ -181,7 +189,7 @@ class Locator {
     final ends = <int?>{
       for (final (_, _, loc) in order) loc.end >= 0 && loc.end < s.tokWord.length ? s.tokWord[loc.end] : null
     }.toList();
-    final place = words(q, best.start!, best.end);
+    final place = words(q, best.start!, best.end, within: within);
     place.maybe = ends.length > 1 ? [for (final e in ends.take(3)) e ?? -1] : const [];
     return place;
   }

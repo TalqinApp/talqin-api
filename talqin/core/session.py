@@ -15,6 +15,13 @@ from .tracker import ALONE, SR, Tracker
 BLOCK = SR // 10  # 0.1 s, as the devices feed their tracker
 
 
+def lesson(r, n_words):
+    """A start message's "range" ([first word, last word]: a lesson's ayahs), checked; None when it has none."""
+    if isinstance(r, list) and len(r) == 2 and all(isinstance(w, int) for w in r) and 0 <= r[0] <= r[1] < n_words:
+        return r[0], r[1]
+    return None
+
+
 class FollowSession:
     def __init__(self, core, send):
         self.core, self.send = core, send
@@ -52,7 +59,7 @@ class FollowSession:
                 self.send({"type": "error", "message": "mistakes-unavailable"})
                 return
             self.hearing.begin()
-            self.tracker.start(data.get("word"), ALONE)
+            self.tracker.start(data.get("word"), ALONE, lesson(data.get("range"), self.core.sounds.n_words))
             self.rest = np.zeros(0, np.float32)
             self.on = True
             self.send({"type": "started"})

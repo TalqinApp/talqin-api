@@ -135,6 +135,7 @@ export class Tracker {
   private back: boolean[] = [] // did the reciter go back after each guess?
   private recent: Uint8Array[] = [] // sounds of the last unplaced phrases, searched together with the next one
   private home: number | null = null // the reciter's surah: searched first when the place is lost
+  private within: [number, number] | null = null // sounds [lo, hi): a lesson's ayahs, the only ones searched
   private settled = false // a phrase was placed (or the place picked): another surah is only offered from now on
   private piece: Token[] = [] // the phrase being said
   private pieceT0 = 0
@@ -154,8 +155,11 @@ export class Tracker {
   ) {}
 
   /** A new recitation, from word `word` (null: the place is unknown). */
-  start(word: number | null, opts: TrackOptions) {
+  start(word: number | null, opts: TrackOptions, within: [number, number] | null = null) {
     this.opts = opts
+    // a lesson: its ayahs (first and last word) are all that is searched, the reciter is taken nowhere else
+    this.within = within !== null ? [this.s.wordStart[within[0]], this.s.after(within[1])] : null
+    if (within !== null && word !== null) word = Math.min(Math.max(word, within[0]), within[1])
     this.piece = []
     this.loud = new Loudness()
     this.lastTokenT = -Infinity
@@ -212,6 +216,7 @@ export class Tracker {
     this.guessedAt = at
     const w = this.shown ?? this.lastWord // the phrase before the pause is often placed only after this
     if (w === null || w + 1 >= this.s.nWords || this.back.slice(-4).filter(Boolean).length >= 2) return []
+    if (this.within !== null && this.s.wordStart[w + 1] >= this.within[1]) return [] // the lesson's end
     this.guessed = w + 1
     return [{ type: 'interim', next: w + 1 }]
   }
@@ -267,12 +272,12 @@ export class Tracker {
       for (const secs of [LIVE_S, TAIL_S]) {
         const tail = this.piece.filter((t) => t.t >= now - secs)
         q = this.codes(tail)
-        p = q.length >= 4 ? this.loc.follow(q, this.pos) : null
+        p = q.length >= 4 ? this.loc.follow(q, this.pos, this.within ?? undefined) : null
         if ((p !== null && p.score >= 0.55 && !p.maybe.length) || tail.length === this.piece.length) break
       }
       if (p === null || p.score < 0.55 || p.maybe.length) {
         const all = this.codes(this.piece)
-        const r = all.length >= 4 ? this.loc.readOn(all, this.pos) : null
+        const r = all.length >= 4 ? this.loc.readOn(all, this.pos, this.within ?? undefined) : null
         if (r !== null && r.score >= READ_ON) {
           this.knownAt = now
           if (this.basmalaAside(r)) return []
@@ -332,13 +337,14 @@ export class Tracker {
   }
 
   /** session.find: a clear place in the whole Quran (or in the scope's surahs), else with the phrases just before it. */
-  private find(q: Uint8Array, scope: Scope = {}): [Place | null, Place[]] {
+  private find(q: Uint8Array, by: Scope = {}): [Place | null, Place[]] {
+    const scope: Scope = this.within !== null ? { ...by, within: this.within } : by
     const cands = this.loc.candidates(q, 5, scope)
     if (this.loc.clear(cands, q.length)) return [cands[0], cands]
     if (this.recent.length) {
       const ctx = join([...this.recent, q])
       const wide = this.loc.candidates(ctx, 5, scope)
-      if (this.loc.clear(wide, ctx.length)) return [this.loc.follow(q, this.s.wordStart[wide[0].w0]), wide]
+      if (this.loc.clear(wide, ctx.length)) return [this.loc.follow(q, this.s.wordStart[wide[0].w0], scope.within), wide]
     }
     return [null, cands]
   }
@@ -385,7 +391,7 @@ export class Tracker {
   }
 
   private judge(q: Uint8Array, msg: Extract<Out, { type: 'piece' }>): Place | null {
-    let place: Place | null = this.pos !== null ? this.loc.follow(q, this.pos) : null
+    let place: Place | null = this.pos !== null ? this.loc.follow(q, this.pos, this.within ?? undefined) : null
     if ((place === null || place.score < 0.6) && !this.opts.find) {
       if (place !== null && (place.score < 0.45 || q.length < 12)) place = null // the page will give the place
     } else if (place === null || place.score < 0.6) {

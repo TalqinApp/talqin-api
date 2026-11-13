@@ -56,7 +56,7 @@ same verdicts. Without it, float32 as before (older apps). Each `start` sets the
 
 | Message | Meaning |
 |---|---|
-| `{"type": "start", "source": "mic" \| "file", "word": w \| null, "check": true \| false, "tracker": "device", "audio": "int16"}` | A new recitation. `word`: the first word (index in the whole Quran, a basmala word too), or null to find the place. `check`: judge every word (reciting from memory); false only follows the place. `tracker`: the device follows the reciter itself (mic only, below). `audio`: the frames are 16-bit PCM (optional; float32 without it). |
+| `{"type": "start", "source": "mic" \| "file", "word": w \| null, "check": true \| false, "tracker": "device", "audio": "int16", "range": [w0, w1]}` | A new recitation. `word`: the first word (index in the whole Quran, a basmala word too), or null to find the place. `check`: judge every word (reciting from memory); false only follows the place. `tracker`: the device follows the reciter itself (mic only, below). `audio`: the frames are 16-bit PCM (optional; float32 without it). `range`: a lesson's first and last word (optional; the production server): only they are searched, so the reciter is never taken elsewhere. |
 | binary frame | Audio (float32, or 16-bit PCM after a start with `"audio": "int16"`) |
 | `{"type": "stop"}` | The end: the last phrase is judged, then `done` |
 | `{"type": "seek", "word": w}` | The reciter is about to say word `w` (picked from the candidates, or tapped) |

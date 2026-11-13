@@ -54,8 +54,12 @@ void main(List<String> args) {
       final bytes = File('$bundle/${step['rec']}.f32').readAsBytesSync();
       audio = bytes.buffer.asFloat32List(bytes.offsetInBytes, bytes.lengthInBytes ~/ 4);
       final o = step['opts'] as Map<String, dynamic>;
-      tracker.start(step['word'] as int?, TrackOptions(
-          find: o['find'] as bool, jumps: o['jumps'] as bool, pieces: o['pieces'] as bool, places: o['places'] as bool));
+      final within = step['within'] as List?; // a lesson's first and last word
+      tracker.start(
+          step['word'] as int?,
+          TrackOptions(
+              find: o['find'] as bool, jumps: o['jumps'] as bool, pieces: o['pieces'] as bool, places: o['places'] as bool),
+          within: within == null ? null : (within[0] as int, within[1] as int));
       final word = step['word'] as int?;
       steady = Steady();
       marker = Marker(word != null ? word - 1 : null, null, before: true);

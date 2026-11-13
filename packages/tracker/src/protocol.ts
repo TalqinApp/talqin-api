@@ -101,6 +101,7 @@ export type ClientMessage =
       check?: boolean
       tracker?: 'device'
       audio?: 'int16' // binary frames as 16-bit PCM (default float32)
+      range?: [number, number] // a lesson's first and last word: only they are searched (production server)
     }
   | { type: 'stop' }
   | { type: 'seek'; word: number }

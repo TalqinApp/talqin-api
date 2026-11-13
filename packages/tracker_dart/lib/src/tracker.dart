@@ -157,6 +157,7 @@ class Tracker {
   List<bool> _back = []; // did the reciter go back after each guess?
   List<Uint8List> _recent = []; // sounds of the last unplaced phrases, searched together with the next one
   int? _home; // the reciter's surah: searched first when the place is lost
+  (int, int)? _within; // sounds [lo, hi): a lesson's ayahs, the only ones searched
   bool _settled = false; // a phrase was placed (or the place picked): another surah is only offered from now on
   List<Token> _piece = []; // the phrase being said
   double _pieceT0 = 0;
@@ -171,8 +172,11 @@ class Tracker {
   Tracker(this.s, this.loc, this._sura, this._ayah);
 
   /// A new recitation, from word [word] (null: the place is unknown).
-  void start(int? word, TrackOptions options) {
+  void start(int? word, TrackOptions options, {(int, int)? within}) {
     opts = options;
+    // a lesson: its ayahs (first and last word) are all that is searched, the reciter is taken nowhere else
+    _within = within != null ? (s.wordStart[within.$1], s.after(within.$2)) : null;
+    if (within != null && word != null) word = math.min(math.max(word, within.$1), within.$2);
     _piece = [];
     _loud = _Loudness();
     _lastTokenT = double.negativeInfinity;
@@ -230,6 +234,7 @@ class Tracker {
     final w = _shown ?? _lastWord; // the phrase before the pause is often placed only after this
     final recentBacks = _back.sublist(math.max(0, _back.length - 4)).where((b) => b).length;
     if (w == null || w + 1 >= s.nWords || recentBacks >= 2) return const [];
+    if (_within != null && s.wordStart[w + 1] >= _within!.$2) return const []; // the lesson's end
     _guessed = w + 1;
     return [Interim(next: w + 1)];
   }
@@ -282,12 +287,12 @@ class Tracker {
       for (final secs in const [_liveS, _tailS]) {
         final tail = [for (final t in _piece) if (t.t >= now - secs) t];
         q = _codes(tail);
-        p = q.length >= 4 ? loc.follow(q, _pos!) : null;
+        p = q.length >= 4 ? loc.follow(q, _pos!, within: _within) : null;
         if ((p != null && p.score >= 0.55 && p.maybe.isEmpty) || tail.length == _piece.length) break;
       }
       if (p == null || p.score < 0.55 || p.maybe.isNotEmpty) {
         final all = _codes(_piece);
-        final r = all.length >= 4 ? loc.readOn(all, _pos!) : null;
+        final r = all.length >= 4 ? loc.readOn(all, _pos!, within: _within) : null;
         if (r != null && r.score >= _readOn) {
           _knownAt = now;
           if (_basmalaAside(r)) return const [];
@@ -363,12 +368,12 @@ class Tracker {
   /// session.find: a clear place in the whole Quran (or only in surah [only], or in all but surah [skip]), else with
   /// the phrases just before it.
   (Place?, List<Place>) _find(Uint8List q, {int? only, int? skip}) {
-    final cands = loc.candidates(q, only: only, skip: skip);
+    final cands = loc.candidates(q, only: only, skip: skip, within: _within);
     if (loc.clear(cands, q.length)) return (cands[0], cands);
     if (_recent.isNotEmpty) {
       final ctx = _join([..._recent, q]);
-      final wide = loc.candidates(ctx, only: only, skip: skip);
-      if (loc.clear(wide, ctx.length)) return (loc.follow(q, s.wordStart[wide[0].w0]), wide);
+      final wide = loc.candidates(ctx, only: only, skip: skip, within: _within);
+      if (loc.clear(wide, ctx.length)) return (loc.follow(q, s.wordStart[wide[0].w0], within: _within), wide);
     }
     return (null, cands);
   }
@@ -415,7 +420,7 @@ class Tracker {
   }
 
   Place? _judge(Uint8List q, Piece msg) {
-    Place? place = _pos != null ? loc.follow(q, _pos!) : null;
+    Place? place = _pos != null ? loc.follow(q, _pos!, within: _within) : null;
     if ((place == null || place.score < 0.6) && !opts.find) {
       if (place != null && (place.score < 0.45 || q.length < 12)) place = null; // the app will give the place
     } else if (place == null || place.score < 0.6) {
