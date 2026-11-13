@@ -43,6 +43,10 @@ class Steady {
   // reads on there (alike ayahs start alike for a few words, then part)
 
   int? _top; // the furthest word the marker reached
+  // the reciter's place heard for sure since the start, a word tapped or another surah gone to: two words or more said
+  // together where the marker went, or a phrase placed (one word may be the model's و as the voice starts, alike the
+  // first word of where the marker waits)
+  bool _sure = false;
   _Jump? _jump; // a move the tracker said once
   (int, int, int)? _farPhrase; // a phrase placed far ahead (w0, w1, phrases ended then), until the next reads on
   (int, int)? _lastPhrase; // the last phrase placed: its first and last word
@@ -50,6 +54,7 @@ class Steady {
 
   /// A new recitation, or the reciter tapped a word.
   void reset() {
+    _sure = false;
     _top = null;
     _jump = null;
     _farPhrase = null;
@@ -98,12 +103,15 @@ class Steady {
   /// said that can be shown now.
   (int?, List<(int, int)>) _live(int? at, int word, (int, int)? said, {bool found = false}) {
     final now = [if (said != null) said];
+    final two = said != null && said.$2 > said.$1;
     if (at == null || found) {
+      if (found || two) _sure = true;
       moved(word);
       return (word, now);
     }
     final d = word - at;
     if (d == 0 || (d > 0 && d <= _on)) {
+      if (two) _sure = true;
       moved(word);
       return (word, now);
     }
@@ -113,12 +121,14 @@ class Steady {
     }
     // the words just said read on from the marker (it had fallen behind): there at once, however far
     if (said != null && said.$1 <= at + 1 && word > at) {
+      if (two) _sure = true;
       moved(word);
       return (word, now);
     }
     // ...or, in the next phrase, from a phrase placed far ahead: the reciter is there
     final f = _farPhrase;
     if (said != null && f != null && _phrases > f.$3 && said.$1 >= f.$1 - _near && said.$1 <= f.$2 + 1 && word >= f.$2) {
+      _sure = true;
       moved(word);
       return (word, now);
     }
@@ -138,6 +148,13 @@ class Steady {
       }
       return (null, const []);
     }
+    // the place not heard for sure yet: where the marker is was only a guess at where the reciter would begin (the
+    // start, a word tapped, another surah gone to), the first words heard for sure are where they did, however far
+    if (two && !_sure) {
+      _sure = true;
+      moved(word);
+      return (word, now);
+    }
     final j = _jump;
     if (j != null && _agrees(word)) {
       j.w = word;
@@ -145,6 +162,7 @@ class Steady {
       j.said.add(said);
       // far: once the next phrase reads on from there, or the reciter clearly reads on there in this one
       if (j.n >= 2 && (!j.far || _phrases > j.since || (j.n >= 4 && j.w - j.first >= _readOn))) {
+        _sure = true;
         moved(word);
         return (word, j.said);
       }
@@ -160,6 +178,8 @@ class Steady {
   int? _placed(int? at, int w0, int w1, {bool found = false}) {
     ended();
     _lastPhrase = (w0, w1);
+    final sure = _sure;
+    _sure = true; // a phrase placed: the place is heard for sure
     if (at == null || found || at == w1) {
       moved(w1);
       return w1;
@@ -172,7 +192,7 @@ class Steady {
       moved(w1);
       return w1;
     }
-    if (_isFar(at, w1)) {
+    if (sure && _isFar(at, w1)) {
       _jump = _Jump(w1, said: [], far: true, since: _phrases - 1); // the next phrase must read on from it
       _farPhrase = (w0, w1, _phrases - 1);
       return null;

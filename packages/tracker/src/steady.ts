@@ -55,6 +55,10 @@ interface Jump {
  * or the next one when the reciter is about to say it (at the start, after a tap, after a guess). */
 export class Steady {
   private top: number | null = null // the furthest word the marker reached
+  // the reciter's place heard for sure since the start, a word tapped or another surah gone to: two words or more said
+  // together where the marker went, or a phrase placed (one word may be the model's و as the voice starts, alike the
+  // first word of where the marker waits)
+  private sure = false
   private jump: Jump | null = null // a move the tracker said once
   private far: { w0: number; w1: number; since: number } | null = null // a phrase placed far ahead, until the next reads on
   private last: [number, number] | null = null // the last phrase placed: its first and last word
@@ -62,6 +66,7 @@ export class Steady {
 
   /** A new recitation, or the reciter tapped a word. */
   reset() {
+    this.sure = false
     this.top = null
     this.jump = null
     this.far = null
@@ -112,12 +117,15 @@ export class Steady {
    * said that can be shown now. */
   private live(at: number | null, word: number, said: [number, number] | null, found: boolean): [number | null, [number, number][]] {
     const now: [number, number][] = said !== null ? [said] : []
+    const two = said !== null && said[1] > said[0]
     if (at === null || found) {
+      if (found || two) this.sure = true
       this.moved(word)
       return [word, now]
     }
     const d = word - at
     if (d === 0 || (d > 0 && d <= ON)) {
+      if (two) this.sure = true
       this.moved(word)
       return [word, now]
     }
@@ -127,12 +135,14 @@ export class Steady {
     }
     // the words just said read on from the marker (it had fallen behind): there at once, however far
     if (said !== null && said[0] <= at + 1 && word > at) {
+      if (two) this.sure = true
       this.moved(word)
       return [word, now]
     }
     // ...or, in the next phrase, from a phrase placed far ahead: the reciter is there
     const f = this.far
     if (said !== null && f !== null && this.phrases > f.since && said[0] >= f.w0 - NEAR && said[0] <= f.w1 + 1 && word >= f.w1) {
+      this.sure = true
       this.moved(word)
       return [word, now]
     }
@@ -152,6 +162,13 @@ export class Steady {
       }
       return [null, []]
     }
+    // the place not heard for sure yet: where the marker is was only a guess at where the reciter would begin (the
+    // start, a word tapped, another surah gone to), the first words heard for sure are where they did, however far
+    if (two && !this.sure) {
+      this.sure = true
+      this.moved(word)
+      return [word, now]
+    }
     const j = this.jump
     if (j !== null && this.agrees(word)) {
       j.w = word
@@ -159,6 +176,7 @@ export class Steady {
       j.said.push(said)
       // far: once the next phrase reads on from there, or the reciter clearly reads on there in this one
       if (j.n >= 2 && (!j.far || this.phrases > j.since || (j.n >= 4 && j.w - j.first >= READ_ON))) {
+        this.sure = true
         this.moved(word)
         return [word, j.said]
       }
@@ -174,6 +192,8 @@ export class Steady {
   private placed(at: number | null, w0: number, w1: number, found: boolean): number | null {
     this.ended()
     this.last = [w0, w1]
+    const sure = this.sure
+    this.sure = true // a phrase placed: the place is heard for sure
     if (at === null || found || at === w1) {
       this.moved(w1)
       return w1
@@ -186,7 +206,7 @@ export class Steady {
       this.moved(w1)
       return w1
     }
-    if (this.isFar(at, w1)) {
+    if (sure && this.isFar(at, w1)) {
       this.jump = { w: w1, first: w1, n: 1, said: [], far: true, since: this.phrases - 1 } // the next phrase must read on from it
       this.far = { w0, w1, since: this.phrases - 1 }
       return null
