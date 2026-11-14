@@ -1,0 +1,167 @@
+"""Paying for a plan (billing.py), on a real PostgreSQL, with Chargily faked: no payment before the keys; a checkout
+for a signed-in reader; the webhook only with Chargily's signature; a month of the plan, once per checkout; changing
+plan keeps the days paid; the income by month.
+
+Run:  TALQIN_TEST_DATABASE=postgresql://talqin:test@127.0.0.1:55432/talqin python -m pytest talqin/core/test_billing.py
+"""
+import hashlib
+import hmac
+import json
+from datetime import timedelta
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from . import accounts, billing, fake_chargily, plans, recordings
+from .test_accounts import KEY, URL, as_
+
+SECRET = "test_sk_fake"
+REAL_CHARGILY = billing.chargily  # the real request (the fixture puts a fake in its place)
+
+
+@pytest.fixture
+def client(monkeypatch):
+    if not URL:
+        pytest.skip("no TALQIN_TEST_DATABASE")
+    monkeypatch.setattr(accounts, "signing_key", lambda t: KEY.public_key())
+    monkeypatch.setattr(accounts, "DATABASE", URL)
+    monkeypatch.setattr(recordings, "STAFF_TOKEN", "staff-key")
+    monkeypatch.setattr(billing, "MODE", "test")
+    monkeypatch.setattr(billing, "KEY", SECRET)
+    asked = []
+
+    def fake_chargily(path, body):  # Chargily's API, as it answers a new checkout
+        asked.append((path, body))
+        cid = f"01hj{len(asked):04d}"
+        return {"id": cid, "status": "pending", "checkout_url": f"https://pay.chargily.dz/test/checkouts/{cid}/pay"}
+
+    monkeypatch.setattr(billing, "chargily", fake_chargily)
+    accounts.open_db()
+    with accounts.pool.connection() as conn:
+        conn.execute("truncate readers, plan_grants, trials, usage, quota, staff_log, checkouts cascade")
+    app = FastAPI()
+    app.include_router(billing.router)
+    app.include_router(plans.router)
+    c = TestClient(app)
+    c.asked = asked
+    yield c
+    accounts.close_db()
+
+
+def hook(client, cid, kind="checkout.paid", amount=850, secret=SECRET, signature=None):
+    body = json.dumps({"id": "evt_1", "entity": "event", "livemode": "false", "type": kind,
+                       "data": {"id": cid, "entity": "checkout", "amount": amount, "status": kind.split(".")[1]}}).encode()
+    sig = signature if signature is not None else hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return client.post("/v1/billing/chargily", content=body, headers={"signature": sig} if sig else {})
+
+
+def buy(client, uid, plan):
+    r = client.post("/v1/billing/checkout", headers=as_(uid), json={"plan": plan, "back": "https://talqin.app/plans"})
+    assert r.status_code == 200, r.text
+    return r.json()["url"].split("/")[-2]
+
+
+def test_no_payment_before_the_keys(client, monkeypatch):
+    monkeypatch.setattr(billing, "MODE", "off")
+    r = client.post("/v1/billing/checkout", headers=as_("a"), json={"plan": "pro"})
+    assert (r.status_code, r.json()["detail"]) == (503, "payment opens soon")
+
+
+def test_a_checkout(client):
+    assert client.post("/v1/billing/checkout", json={"plan": "pro"}).status_code == 401
+    assert client.post("/v1/billing/checkout", headers=as_("a"), json={"plan": "gold"}).status_code == 422
+    cid = buy(client, "a", "pro")
+    path, body = client.asked[-1]
+    assert path == "/checkouts" and body["amount"] == 850 and body["currency"] == "dzd"
+    assert body["metadata"] == {"uid": "a", "plan": "pro"} and body["success_url"] == "https://talqin.app/plans"
+    client.post("/v1/billing/checkout", headers=as_("a"), json={"plan": "basic", "back": "https://evil.example"})
+    assert client.asked[-1][1]["success_url"] == billing.BACK  # only our own pages
+    assert cid
+
+
+def test_the_webhook_only_from_chargily_and_once(client):
+    cid = buy(client, "a", "pro")
+    assert hook(client, cid, signature="").status_code == 400
+    assert hook(client, cid, secret="another key").status_code == 403
+    assert hook(client, cid).status_code == 200
+    assert hook(client, cid).status_code == 200  # again: nothing more
+    with accounts.pool.connection() as conn:
+        rows = conn.execute("select plan, source, amount, ends - starts from plan_grants where uid = 'a'").fetchall()
+        assert rows == [("pro", "chargily", 850, timedelta(days=30))]
+        assert conn.execute("select status from checkouts where id = %s", (cid,)).fetchone()[0] == "paid"
+    assert client.get("/v1/me/plan", headers=as_("a")).json()["plan"] == "pro"
+
+
+def test_failed_and_short_payments_give_nothing(client):
+    cid = buy(client, "a", "medium")
+    assert hook(client, cid, kind="checkout.failed").status_code == 200
+    assert hook(client, buy(client, "a", "medium"), amount=100).status_code == 422
+    assert hook(client, "not-ours").json()["known"] is False
+    with accounts.pool.connection() as conn:
+        assert conn.execute("select count(*) from plan_grants").fetchone()[0] == 0
+
+
+def test_more_of_the_same_and_changing_plan(client):
+    hook(client, buy(client, "a", "medium"))
+    hook(client, buy(client, "a", "medium"))  # a month more, after the first
+    with accounts.pool.connection() as conn:
+        ends = conn.execute("select max(ends) - min(starts) from plan_grants where uid = 'a'").fetchone()[0]
+        assert ends == timedelta(days=60)
+        conn.execute("update plan_grants set starts = starts - interval '40 days', ends = ends - interval '40 days'"
+                     " where uid = 'a'")  # 20 days of Medium left
+    hook(client, buy(client, "a", "pro"))
+    with accounts.pool.connection() as conn:
+        pro = conn.execute("select ends - starts from plan_grants where uid = 'a' and plan = 'pro'").fetchone()[0]
+        left = conn.execute("select count(*) from plan_grants where uid = 'a' and plan = 'medium' and ended is null and "
+                            "ends > now()").fetchone()[0]
+    assert left == 0  # Medium ends, its days become Pro's
+    assert abs(pro - timedelta(days=30 + 20 * 750 / 850)) < timedelta(minutes=5)
+
+
+def test_income(client):
+    hook(client, buy(client, "a", "pro"))
+    hook(client, buy(client, "b", "basic"))
+    assert client.get("/v1/staff/income").status_code == 401
+    m = client.get("/v1/staff/income", headers={"Authorization": "Bearer staff-key"}).json()["months"][0]
+    assert (m["payments"], m["dzd"], m["plans"]["pro"]) == (2, 1150, {"payments": 1, "dzd": 850})
+
+
+def serve(app):
+    """An app served over HTTP on this computer, in a thread: its port."""
+    import threading
+    import time
+
+    import uvicorn
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
+    threading.Thread(target=server.run, daemon=True).start()
+    while not server.started:
+        time.sleep(0.02)
+    return server, server.servers[0].sockets[0].getsockname()[1]
+
+
+def test_the_whole_way_through_the_fake_chargily(client, monkeypatch):
+    """Over HTTP: core asks the fake Chargily for a checkout, "pay" is pressed on its page, its signed webhook reaches
+    core, the plan starts, and the reader is sent back."""
+    import http.client
+    from urllib.parse import urlsplit
+    monkeypatch.setattr(fake_chargily, "KEY", SECRET)
+    core_app = FastAPI()
+    core_app.include_router(billing.router)
+    fake, fake_port = serve(fake_chargily.app)
+    core, core_port = serve(core_app)
+    try:
+        monkeypatch.setattr(billing, "chargily", REAL_CHARGILY)
+        monkeypatch.setattr(billing, "API", f"http://127.0.0.1:{fake_port}")
+        monkeypatch.setattr(billing, "WEBHOOK", f"http://127.0.0.1:{core_port}/v1/billing/chargily")
+        url = client.post("/v1/billing/checkout", headers=as_("a"), json={"plan": "basic"}).json()["url"]
+        page = urlsplit(url)
+        conn = http.client.HTTPConnection(page.hostname, page.port, timeout=10)
+        conn.request("GET", page.path)
+        assert "300 DZD" in conn.getresponse().read().decode()
+        conn.request("POST", f"{page.path}/paid")
+        r = conn.getresponse()
+        assert (r.status, r.getheader("location")) == (303, billing.BACK)
+        assert client.get("/v1/me/plan", headers=as_("a")).json()["plan"] == "basic"
+    finally:
+        fake.should_exit = core.should_exit = True

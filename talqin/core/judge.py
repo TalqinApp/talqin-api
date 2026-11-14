@@ -260,19 +260,24 @@ class Relay:
         finally:
             self.on = False
             self.judge = None
-            for c in (judge, line):
-                if c is not None:
-                    try:
-                        await asyncio.shield(close(c))
-                    except BaseException:
-                        pass
-            if self.who.spent and (self.words or self.sent_s):
+            # to the end even when this is cancelled meanwhile (the app went away just after "following")
+            await asyncio.shield(self.wrap_up(judge, line))
+
+    async def wrap_up(self, judge, line):
+        """The judge and the place let go, what the recitation used kept for the plan, and a log line."""
+        for c in (judge, line):
+            if c is not None:
                 try:
-                    await asyncio.to_thread(self.who.spent, self.words, self.sent_s)
-                except Exception as ex:
-                    log(error=f"spent: {ex!r}"[:200])
-            log(who=self.who.who, plan=self.who.plan, result=self.result, waited=round(self.waited, 1),
-                seconds=round(self.sent_s, 1), words=self.words)
+                    await close(c)
+                except Exception:
+                    pass
+        if self.who.spent and (self.words or self.sent_s):
+            try:
+                await asyncio.to_thread(self.who.spent, self.words, self.sent_s)
+            except Exception as ex:
+                log(error=f"spent: {ex!r}"[:200])
+        log(who=self.who.who, plan=self.who.plan, result=self.result, waited=round(self.waited, 1),
+            seconds=round(self.sent_s, 1), words=self.words)
 
     async def keep_clips(self, piece):
         try:
