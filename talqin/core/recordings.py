@@ -537,12 +537,23 @@ def work_one(cutters):
 
 
 def work():
+    from . import mistakes  # Pro's saved mistakes: older than their days, let go each hour here
     accounts.open_db()
     if accounts.pool is None:
         raise SystemExit("set TALQIN_DATABASE")
     print("recordings: cutting what comes", flush=True)
     cutters = {}
+    trimmed = 0.0
     while True:
+        if time.time() - trimmed > 3600:
+            trimmed = time.time()
+            try:
+                with accounts.pool.connection() as conn:
+                    n = mistakes.trim(conn)
+                if n:
+                    print(f"mistakes: {n} clips older than {mistakes.DAYS} days let go", flush=True)
+            except Exception as ex:
+                print(f"mistakes: not trimmed ({ex!r})", flush=True)
         if not work_one(cutters):
             time.sleep(3)
 

@@ -11,6 +11,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from .. import config
 from ..riwayat import served
 from ..session import Engine
+from . import guard
 from .routes import answers, engines, packed, router
 
 FILES = ("/v1/files/", "/api/stream/")  # the streaming model's files: never compressed, cached for good
@@ -24,6 +25,7 @@ async def lifespan(app):
         answers[r.id, "sounds"] = packed(e.sounds) if e.sounds else None  # 0.2 MB gzipped, for the device's search
         int8 = " (int8)" if e.ear.int8 else ""
         print(f"ready: {r.id}, model {e.ear.name} on {e.ear.device}{int8}", flush=True)
+    guard.started(engines.values())
     print("the API at http://localhost:8000/v1/riwayat, its addresses at http://localhost:8000/docs", flush=True)
     yield
 

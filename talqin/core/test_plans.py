@@ -1,0 +1,169 @@
+"""The plans (plans.py), on a real PostgreSQL: which plan a reader has, the trial (once per account and per phone),
+what is used and left (Algeria's days and weeks, from Sunday), the staff's extra quota, the routes a plan locks for
+apps from 1.3.0 on, and who may check mistakes.
+
+Run:  TALQIN_TEST_DATABASE=postgresql://talqin:test@127.0.0.1:55432/talqin python -m pytest talqin/core/test_plans.py
+  (a throwaway database: see test_accounts.py)
+"""
+from datetime import datetime, timedelta
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from . import accounts, plans
+from .test_accounts import KEY, URL, as_, token
+
+DZ = plans.DZ
+MON = datetime(2026, 11, 16, 10, 0, tzinfo=DZ)  # a Monday, 10:00 in Algeria
+
+
+@pytest.fixture
+def db(monkeypatch):
+    if not URL:
+        pytest.skip("no TALQIN_TEST_DATABASE")
+    monkeypatch.setattr(accounts, "signing_key", lambda t: KEY.public_key())
+    monkeypatch.setattr(accounts, "DATABASE", URL)
+    accounts.open_db()
+    with accounts.pool.connection() as conn:
+        conn.execute("truncate readers, plan_grants, trials, usage, quota, staff_log cascade")
+    yield accounts.pool
+    accounts.close_db()
+
+
+@pytest.fixture
+def client(db):
+    app = FastAPI()
+    app.include_router(accounts.router)
+    app.include_router(plans.router)
+    return TestClient(app)
+
+
+def grant(pool, uid, plan, starts, days, ended=None):
+    with pool.connection() as conn:
+        conn.execute("""insert into plan_grants (uid, plan, starts, ends, source, ended) values (%s, %s, %s, %s,
+                        'staff', %s)""", (uid, plan, starts, starts + timedelta(days=days), ended))
+
+
+def plan(pool, uid, at=MON):
+    with pool.connection() as conn:
+        return plans.plan_of(conn, uid, at)
+
+
+def test_the_best_plan_running(db):
+    assert plan(db, "a").name == "free" and plan(db, "a").trial_free
+    grant(db, "a", "basic", MON - timedelta(days=1), 30)
+    p = plan(db, "a")
+    assert p.name == "basic" and p.ends == MON + timedelta(days=29)
+    grant(db, "a", "pro", MON, 7)
+    assert plan(db, "a").name == "pro"
+    assert plan(db, "a", MON + timedelta(days=8)).name == "basic"  # pro over, basic goes on
+    assert plan(db, "a", MON + timedelta(days=30)).name == "free"
+    grant(db, "b", "medium", MON - timedelta(days=1), 30, ended=MON - timedelta(hours=1))  # ended early
+    assert plan(db, "b").name == "free"
+
+
+def test_the_trial_once_per_account_and_phone(db):
+    with db.connection() as conn:
+        assert plans.start_trial(conn, "a", "phone-1")
+        assert not plans.start_trial(conn, "a", "phone-1")  # already
+        assert not plans.start_trial(conn, "b", "phone-1")  # another account on the same phone
+        assert plans.start_trial(conn, "c", "phone-2")
+    p = plan(db, "a", datetime.now(DZ))
+    assert p.name == "trial" and not p.trial_free and p.features == ["checking"]
+    assert p.json()["trial"]["days_left"] == 7
+    assert plan(db, "a", datetime.now(DZ) + timedelta(days=7, minutes=1)).name == "free"
+
+
+def test_words_a_day(db):
+    grant(db, "a", "basic", MON - timedelta(days=1), 30)
+    plans.spend("a", 60, 300, at=MON)
+    p = plan(db, "a")
+    assert p.limits() == (100, None) and p.left() == (40, None)
+    assert p.resets() == datetime(2026, 11, 17, 0, 0, tzinfo=DZ)
+    plans.spend("a", 50, 300, at=MON + timedelta(hours=2))
+    assert plan(db, "a", MON + timedelta(hours=3)).left() == (0, None)
+    assert plan(db, "a", MON + timedelta(hours=14)).left() == (100, None)  # a new day at midnight (Algeria)
+
+
+def test_hours_a_week_from_sunday(db):
+    grant(db, "a", "medium", MON - timedelta(days=3), 30)
+    sat = MON + timedelta(days=5)  # Saturday
+    plans.spend("a", 0, 2 * 3600, at=MON)
+    plans.spend("a", 0, 1 * 3600, at=sat)
+    p = plan(db, "a", sat)
+    assert p.limits() == (None, 5 * 3600) and p.left() == (None, 2 * 3600)
+    assert p.resets() == datetime(2026, 11, 22, 0, 0, tzinfo=DZ)  # Sunday
+    assert plan(db, "a", sat + timedelta(days=1)).left() == (None, 5 * 3600)  # Sunday: a new week
+    grant(db, "b", "pro", MON - timedelta(days=1), 30)
+    assert plan(db, "b").limits() == (None, 12 * 3600)
+
+
+def test_the_staffs_extra_quota(db):
+    grant(db, "a", "basic", MON - timedelta(days=1), 30)
+    with db.connection() as conn:
+        conn.execute("insert into quota (uid, extra_words_day, until) values ('a', 50, %s)", (MON + timedelta(days=2),))
+    assert plan(db, "a").limits() == (150, None)
+    assert plan(db, "a", MON + timedelta(days=3)).limits() == (100, None)  # until: over
+    with db.connection() as conn:
+        conn.execute("update quota set unlimited = true, until = null where uid = 'a'")
+    assert plan(db, "a").limits() == (None, None) and plan(db, "a").left() == (None, None)
+
+
+def test_my_plan(client, db):
+    assert client.get("/v1/me/plan").status_code == 401
+    j = client.get("/v1/me/plan", headers=as_("a")).json()
+    assert j["plan"] == "free" and j["trial"]["available"] and j["features"] == [] and j["left"] is None
+    grant(db, "a", "pro", datetime.now(DZ) - timedelta(days=1), 30)
+    plans.spend("a", 10, 1800)
+    j = client.get("/v1/me/plan", headers=as_("a")).json()
+    assert j["plan"] == "pro" and "voice_history" in j["features"]
+    assert j["limits"] == {"words_day": None, "hours_week": 12.0} and j["left"]["hours"] == 11.5
+    assert j["used"] == {"words_today": 10, "hours_week": 0.5}
+    assert j["checking_now"] is False  # no line here
+    assert client.get("/v1/plans").json()["plans"][0] == {
+        "plan": "basic", "price": 300, "words_day": 100, "hours_week": None,
+        "features": ["memorization", "streaks", "statistics", "checking"]}
+
+
+def test_what_free_cannot_sync_from_1_3_0(client, db):
+    new, old = {**as_("a"), "X-Talqin-App": "1.3.0"}, as_("a")
+    assert client.get("/v1/me/docs/plans", headers=new).status_code == 403
+    assert client.get("/v1/me/docs/wird", headers=new).status_code == 403
+    assert client.post("/v1/me/sessions", headers=new, json={"sessions": []}).status_code == 403
+    assert client.get("/v1/me/docs/bookmarks", headers=new).status_code == 200  # everyone
+    assert client.get("/v1/me/docs/plans", headers=old).status_code == 200  # older apps: as before
+    grant(db, "a", "basic", datetime.now(DZ) - timedelta(days=1), 30)
+    assert client.get("/v1/me/docs/plans", headers=new).status_code == 200
+
+
+def start(uid=None, phone="phone-1"):
+    s = {"type": "start", "check": True, "app": "1.3.0", "phone": phone}
+    if uid:
+        s["auth"] = token(uid)
+    return s
+
+
+def test_who_may_check(db):
+    assert plans.who_checks(start()) == "sign-in"
+    w = plans.who_checks(start("a"))  # Free, never tried: the trial starts now
+    assert w.plan == "trial" and w.rank == 2 and w.left_words == 100 and w.left_s is None
+    assert plans.who_checks(start("b")) == "plan"  # a new account on the same phone: no trial
+    w.spent(100, 60)
+    w = plans.who_checks(start("a"))
+    assert w.left_words == 0 and w.resets  # the relay says "limit", and when it comes back
+    grant(db, "c", "pro", datetime.now(DZ) - timedelta(days=1), 30)
+    w = plans.who_checks(start("c", phone="phone-3"))
+    assert w.plan == "pro" and w.rank == 0 and w.left_s == 12 * 3600 and w.left_words is None
+    with db.connection() as conn:
+        assert conn.execute("select count(*) from trials where uid = 'c'").fetchone()[0] == 0  # a plan: no trial
+
+
+def test_deleting_an_account_keeps_the_phones_trial(db):
+    plans.who_checks(start("a"))
+    with db.connection() as conn:
+        conn.execute("insert into readers (uid) values ('a') on conflict do nothing")
+    accounts.delete_reader("a")
+    assert plans.who_checks(start("a2")) == "plan"  # a new account on that phone
+    with db.connection() as conn:
+        assert conn.execute("select count(*) from usage where uid = 'a'").fetchone()[0] == 0

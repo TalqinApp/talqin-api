@@ -4,7 +4,9 @@
 recitations followed with the small model for the phones that cannot run it, and each signed-in reader's progress
 (statistics, daily wird, memorization plans) in PostgreSQL (`talqin/core/accounts.py`). No GPU, no big model, no
 PyTorch.
-Checking mistakes needs the judging server (`talqin/api`, on a GPU), later.
+Checking mistakes is relayed to the judging server (`talqin/api`, on a GPU at home: `deploy/private/README.md`), through
+the waiting line (the `line` service) and the readers' plans; the staff give plans with `deploy/private/staff.sh` or
+the dashboard.
 
 It runs in Docker: the same Python and packages everywhere, restarted by itself if it stops, HTTPS by Caddy
 (a Let's Encrypt certificate, renewed by itself), and an update is one command.

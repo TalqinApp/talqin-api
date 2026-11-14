@@ -21,8 +21,9 @@ A riwayah is named by its id: `warsh` for now (see `talqin/riwayat/`).
 - `quran` and `sounds` are sent gzipped with an ETag: a client that has them already gets "304 not modified".
 - `RiwayahInfo`: `{id, name, short, model: {name, device, int8}, mistakes, stream, audio}`. `stream` is null without a
   streaming model, else `{name, version, size, model, tokens}`, `model` and `tokens` being the paths of its two files
-  on this server. `mistakes`: whether this server can check mistakes (false on the production server until the judging
-  server is there; missing from older servers, which always can). `audio`: the formats a recitation's audio may come
+  on this server. `mistakes`: whether this server can check mistakes (missing from older servers, which always can).
+  The production server says true only to apps from 1.3.0 on (their requests carry `X-Talqin-App: <version>`), and
+  only while its judge answers. `audio`: the formats a recitation's audio may come
   in, `["float32", "int16"]` (missing from older servers, which read float32 only).
 - Web pages at other addresses may call the API when they are listed in `TALQIN_ORIGINS` (CORS, and the same check for
   the WebSocket). A page at the API's own address (behind the same proxy) is always allowed, and so is an app (it
@@ -33,7 +34,10 @@ A riwayah is named by its id: `warsh` for now (see `talqin/riwayat/`).
 ## A reader's progress: `/v1/me` (production server)
 
 Each request carries the Firebase ID token of the app's Google sign-in (`Authorization: Bearer <token>`); the server
-keeps only the account's id (uid). 401: no valid sign-in; 503: this server keeps no accounts.
+keeps only the account's id (uid). 401: no valid sign-in; 503: this server keeps no accounts. 403 `plan`: the
+reader's plan does not open it (for apps from 1.3.0 on: `sessions` need statistics, the `plans` document
+memorization, the `wird` document streaks; `bookmarks` are for everyone). `GET /v1/plans` (no sign-in): the plans,
+what each opens, how much, and their prices.
 
 | Address | Body / answer |
 |---|---|
@@ -42,6 +46,11 @@ keeps only the account's id (uid). 401: no valid sign-in; 503: this server keeps
 | `GET /v1/me/docs/{kind}` | `{version, data}` (`kind`: `plans`, `wird` or `bookmarks`; version 0 and data null: none yet) |
 | `PUT /v1/me/docs/{kind}` | `{version, data}`: the next version, written only over `version` (the one read); else 409 with `detail: {version, data}`, the newer one to merge |
 | `GET /v1/me` | `{sessions, docs}`: how many recitations, which documents |
+| `GET /v1/me/plan` | The reader's plan: `{plan, ends, trial: {available, ends, days_left}, features, limits: {words_day, hours_week}, used: {words_today, hours_week}, left: {words, hours}, resets, checking_now}` (`plan`: free, trial, basic, medium, pro; null limits and left: not counted) |
+| `GET /v1/me/mistakes?before=ID` | Pro: `{mistakes: [{id, at, riwayah, word, verdict, expected, heard}], more}`, newest first, 100 at a time |
+| `GET /v1/me/mistakes/{id}.flac` | Pro: one mistake's clip |
+| `GET /v1/me/mistakes/stats` | Pro: `{words: [{word, count}], kinds, letters: [{letter, count}], weeks: [{week, mistakes, per_100_words}]}` |
+| `DELETE /v1/me/mistakes` | All the saved mistakes |
 | `DELETE /v1/me` | Everything kept for the account (the app asks first when the reader deletes it) |
 
 ## A recitation: `WS /v1/riwayat/{id}/recite`
@@ -59,6 +68,7 @@ same verdicts. Without it, float32 as before (older apps). Each `start` sets the
 | `{"type": "start", "source": "mic" \| "file", "word": w \| null, "check": true \| false, "tracker": "device", "audio": "int16", "range": [w0, w1]}` | A new recitation. `word`: the first word (index in the whole Quran, a basmala word too), or null to find the place. `check`: judge every word (reciting from memory); false only follows the place. `tracker`: the device follows the reciter itself (mic only, below). `audio`: the frames are 16-bit PCM (optional; float32 without it). `range`: a lesson's first and last word (optional; the production server): only they are searched, so the reciter is never taken elsewhere. |
 | binary frame | Audio (float32, or 16-bit PCM after a start with `"audio": "int16"`) |
 | `{"type": "stop"}` | The end: the last phrase is judged, then `done` |
+| (in `start`, production server) `"app": "1.3.0", "auth": "<Firebase ID token>", "phone": "<id>"` | With `check`: who recites (their plan decides whether, and how much, they check) and from which app; the judge never sees them |
 | `{"type": "seek", "word": w}` | The reciter is about to say word `w` (picked from the candidates, or tapped) |
 | `{"type": "place", "t": s, "w0": w, "w1": w, "found": true}` | With `tracker: device`: where the device heard the reciter (words `w0`..`w1`, at second `s` of the audio); `found` when it just found the place |
 | `{"type": "tracker", "device": false}` | With `tracker: device`: the device fell behind; the server follows from now on |
@@ -72,6 +82,8 @@ same verdicts. Without it, float32 as before (older apps). Each `start` sets the
 | `{"type": "piece", ...}` | At each pause, the phrase: `t0`, `t1` (seconds), `heard` (in Arabic letters), and when it was placed `w0`, `w1`, `score`, `words` (a verdict per word: `w`, `v` = ok \| tashkeel \| letter \| missing \| unsure, `t0`, `t1`, and for a flagged word `exp`, `got`, `conf`, `why`, `ways`), `extras` (extra words), `skipped` (words left out: reciting from memory, those jumped over before the phrase; following, those of w0..w1 not heard, which are not in `words`); else `candidates`. `special`: `istiadha` or `basmala`. `found`: placed by searching the whole Quran. `elsewhere` (a candidate): heard in another surah than the reciter's after the recitation's first phrase (a phrase of 20 sounds or more, placed there over 3 words or more); not placed, the client asks the reciter whether to go there (then `seek`) |
 | `{"type": "done"}` | After `stop`, once the last phrase is out |
 | `{"type": "error", "message": "..."}` | Something went wrong in the server; the recitation goes on. `mistakes-unavailable`: `check: true` on a server without the judging model (`mistakes: false` in `GET /v1/riwayat/{id}`) |
+| `{"type": "queue", "position": n, "wait_s": s}` | Production server, `check: true`: waiting for a place at the judge (told again when the position changes). What the reader recites meanwhile is kept (up to 2 minutes) and judged once there is a place; `started` comes then |
+| `{"type": "following", "why": "..."}` | Production server: this recitation is not judged, or no longer; the client goes on following (on the device, or with a new `start` with `check: false`). `why`: `busy` (the line is long), `full` (no place now), `down` (the judge stopped answering), `limit` (the plan's words or hours are used up; `resets`: when they come back), `plan` (the reader's plan has no checking), `sign-in` |
 
 Following only (`check: false`), the words of a piece all have `v: ok`.
 

@@ -133,7 +133,13 @@ def reader(authorization: str = Header(default="")):
         claims = claims_of(authorization[7:])
     except ValueError:
         raise HTTPException(401, "the sign-in is not valid (sign in again)")
-    uid, email, name = claims["sub"], claims.get("email"), claims.get("name")
+    uid = claims["sub"]
+    seen(uid, claims.get("email"), claims.get("name"))
+    return uid
+
+
+def seen(uid, email, name):
+    """The reader came: noted, and the dashboard told when they are new or their name or email changed."""
     with pool.connection() as conn:
         if conn.execute("select email, name from readers where uid = %s", (uid,)).fetchone() == (email, name):
             conn.execute("update readers set seen = now() where uid = %s", (uid,))
@@ -141,7 +147,30 @@ def reader(authorization: str = Header(default="")):
             conn.execute("""insert into readers (uid, email, name) values (%s, %s, %s) on conflict (uid) do update
                             set email = excluded.email, name = excluded.name, seen = now()""", (uid, email, name))
             log(conn, "reader", uid, {"email": email, "name": name})
+
+
+plan_has = None  # plans.py: f(uid, feature) -> bool
+LOCKED = {"plans": "memorization", "wird": "streaks"}  # the documents a plan opens (bookmarks: everyone)
+
+
+def needs(feature, always=False):
+    """The signed-in reader, when their plan has this feature: for apps from 1.3.0 on (X-Talqin-App; 403 "plan"
+    otherwise); older apps as before, until they are stopped (always: every app)."""
+    def dep(uid: str = Depends(reader), x_talqin_app: str = Header(default="")):
+        _lock(uid, "9" if always else x_talqin_app, feature)
+        return uid
+    return dep
+
+
+def doc_reader(kind: str, uid: str = Depends(reader), x_talqin_app: str = Header(default="")):
+    _lock(uid, x_talqin_app, LOCKED.get(kind))
     return uid
+
+
+def _lock(uid, app, feature):
+    from .judge import new_enough
+    if feature and plan_has is not None and new_enough(app) and not plan_has(uid, feature):
+        raise HTTPException(403, "plan")
 
 
 class Sessions(BaseModel):
@@ -157,7 +186,7 @@ router = APIRouter(prefix="/v1/me")
 
 
 @router.post("/sessions")
-def add_sessions(body: Sessions, uid: str = Depends(reader)):
+def add_sessions(body: Sessions, uid: str = Depends(needs("statistics"))):
     if len(body.sessions) > MAX_SESSIONS:
         raise HTTPException(413, f"at most {MAX_SESSIONS} at a time")
     rows = []
@@ -172,7 +201,7 @@ def add_sessions(body: Sessions, uid: str = Depends(reader)):
 
 
 @router.get("/sessions")
-def get_sessions(after: int = 0, uid: str = Depends(reader)):
+def get_sessions(after: int = 0, uid: str = Depends(needs("statistics"))):
     with pool.connection() as conn:
         rows = conn.execute("select seq, data from sessions where uid = %s and seq > %s order by seq limit %s",
                             (uid, after, MAX_SESSIONS)).fetchall()
@@ -180,7 +209,7 @@ def get_sessions(after: int = 0, uid: str = Depends(reader)):
 
 
 @router.get("/docs/{kind}")
-def get_doc(kind: str, uid: str = Depends(reader)):
+def get_doc(kind: str, uid: str = Depends(doc_reader)):
     if kind not in KINDS:
         raise HTTPException(404)
     with pool.connection() as conn:
@@ -189,7 +218,7 @@ def get_doc(kind: str, uid: str = Depends(reader)):
 
 
 @router.put("/docs/{kind}")
-def put_doc(kind: str, body: Doc, uid: str = Depends(reader)):
+def put_doc(kind: str, body: Doc, uid: str = Depends(doc_reader)):
     if kind not in KINDS:
         raise HTTPException(404)
     if len(json.dumps(body.data)) > MAX_DOC:

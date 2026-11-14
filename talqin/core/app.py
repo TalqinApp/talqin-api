@@ -1,19 +1,23 @@
 """The production API (core.talqin.app): the Quran's text and sounds, the streaming model's files, and recitations
-followed here with the small model for the devices that cannot run it. No big model, no PyTorch: checking mistakes
-will come from the judge server (talqin.api) later.
+followed here with the small model for the devices that cannot run it. No big model, no PyTorch: a recitation that
+checks mistakes is relayed to the judge (talqin.api, on a GPU) through the line (judge.py, line.py).
 
 Run:  uvicorn talqin.core.app:app   (deploy/README.md; the data from `python -m talqin.core.export`)
 
   GET /v1/config                          what the apps need to know: the website, the oldest app version still served
   GET /v1/riwayat                         the riwayat here: names, streaming model, whether mistakes can be checked
+                                          (for apps from TALQIN_CHECK_APP on, header X-Talqin-App, while a judge answers)
   GET /v1/riwayat/{id}                    one of them
   GET /v1/riwayat/{id}/quran              the text to show
   GET /v1/riwayat/{id}/sounds             the Quran as sounds, for following
   GET /v1/files/stream/{version}/{name}   the streaming model's files (an address never changes: cached for good)
-  WS  /v1/riwayat/{id}/recite             one recitation followed here (docs/protocol.md)
+  WS  /v1/riwayat/{id}/recite             one recitation followed here, or relayed to the judge (docs/protocol.md)
   .../v1/me/...                           each signed-in reader's progress (accounts.py) and shared recordings
   .../v1/staff/...                        for the dashboard: what changed, the recordings' audio (recordings.py)
   PUT /v1/devices/{id}                    each device's following and speed, for statistics (devices.py)
+  GET /v1/plans, /v1/me/plan              the plans, and the reader's: what is used and left (plans.py)
+  .../v1/me/mistakes...                   Pro's saved mistakes: clips, history, statistics (mistakes.py)
+  .../v1/staff/readers...                 the staff's tools for the plans: give, end, quota, trial (staff.py)
 """
 import asyncio
 import json
@@ -21,7 +25,7 @@ import os
 import threading
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
@@ -29,8 +33,8 @@ from fastapi.responses import FileResponse
 from .. import config
 from ..riwayat import served
 from ..stream import StreamModel
-from ..web import AUDIO, allowed, feed, packed, send_packed
-from . import accounts, devices, recordings
+from ..web import AUDIO, allowed, packed, pcm, send_packed
+from . import accounts, devices, judge, mistakes, plans, recordings, staff
 from .hearing import recognizer
 from .session import FollowSession
 from .sounds import Sounds, SoundsLocator
@@ -56,11 +60,11 @@ class Core:
         self.recognizer = recognizer(self.stream.dir)
         self.answers = {"quran": packed(quran), "sounds": packed(data)}
 
-    def info(self):
+    def info(self, mistakes=False):
         r = self.riwayah
         # "model": the judging model, none here (apps from before "mistakes" expect the field)
         return {"id": r.id, "name": r.name, "short": r.short, "model": {"name": "", "device": "", "int8": False},
-                "mistakes": False, "stream": self.stream.info(), "audio": AUDIO}
+                "mistakes": mistakes, "stream": self.stream.info(), "audio": AUDIO}
 
 
 cores = {}  # riwayah id -> Core, the default riwayah first
@@ -101,6 +105,9 @@ def create_app():
     app.include_router(accounts.router)
     app.include_router(recordings.router)
     app.include_router(devices.router)
+    app.include_router(plans.router)
+    app.include_router(mistakes.router)
+    app.include_router(staff.router)
 
     @app.middleware("http")
     async def caching(request, call_next):
@@ -116,12 +123,13 @@ def create_app():
         return {"website": WEBSITE, "min_app": MIN_APP}
 
     @app.get("/v1/riwayat")
-    def riwayat():
-        return [c.info() for c in cores.values()]
+    def riwayat(x_talqin_app: str = Header(default="")):
+        mistakes = judge.can_check(x_talqin_app)
+        return [c.info(mistakes) for c in cores.values()]
 
     @app.get("/v1/riwayat/{rid}")
-    def riwayah(rid: str):
-        return core(rid).info()
+    def riwayah(rid: str, x_talqin_app: str = Header(default="")):
+        return core(rid).info(judge.can_check(x_talqin_app))
 
     @app.get("/v1/riwayat/{rid}/quran")
     def quran(rid: str, request: Request):
@@ -150,18 +158,58 @@ def create_app():
             return
         await socket.accept()
         loop = asyncio.get_running_loop()
+        lock = asyncio.Lock()
 
-        def send(msg):  # from the session's thread
+        async def say_text(text):
+            async with lock:
+                await socket.send_text(text)
+
+        async def say(msg):
+            await say_text(json.dumps(msg, ensure_ascii=False))
+
+        def send(msg):  # from the follow session's thread
             try:
-                asyncio.run_coroutine_threadsafe(socket.send_json(msg), loop).result(timeout=10)
+                asyncio.run_coroutine_threadsafe(say(msg), loop).result(timeout=10)
             except Exception:  # the app went away
                 pass
 
         session = FollowSession(cores[rid], send)
         threading.Thread(target=session.run, daemon=True).start()
-        await feed(socket, session.inbox)
+        await route(socket, session.inbox, judge.Relay(rid, say, say_text))
 
     return app
+
+
+async def route(socket, inbox, relay):
+    """The app's messages, each to its recitation: the judge's (relay) for one that checks mistakes, else this
+    server's follow session (its inbox: ("control", message), ("audio", float32 samples), then ("close", None))."""
+    int16 = False
+    try:
+        while True:
+            msg = await socket.receive()
+            if msg["type"] == "websocket.disconnect":
+                break
+            if msg.get("bytes") is not None:
+                if relay.on:
+                    await relay.audio(msg["bytes"])
+                else:
+                    inbox.put(("audio", pcm(msg["bytes"], int16)))
+            elif msg.get("text"):
+                control = json.loads(msg["text"])
+                if control.get("type") == "start":
+                    await relay.end()  # a new recitation: a checking one before it is over
+                    int16 = control.get("audio") == "int16"  # missing: float32, as apps sent before
+                    if control.get("check") and await relay.begin(control) != "no":
+                        inbox.put(("control", {"type": "rest"}))  # a recitation the follow session had ends, unsaid
+                        continue
+                    inbox.put(("control", control))
+                elif relay.on:
+                    await relay.control(control)
+                else:
+                    inbox.put(("control", control))
+    finally:
+        await relay.end()
+        inbox.put(("close", None))
 
 
 app = create_app()

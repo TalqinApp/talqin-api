@@ -77,6 +77,8 @@ class FollowSession:
             self.send({"type": "done"})
         elif t == "seek" and self.on:
             self.tracker.at(data["word"])
+        elif t == "rest":  # the app's next recitation is the judge's (app.py): this one ends without a word
+            self.on = False
 
     def hear(self, pcm):
         out = self.tracker.update(pcm, self.hearing.feed(pcm), self.hearing.fed_s)

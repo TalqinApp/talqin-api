@@ -6,6 +6,8 @@
   GET /v1/riwayat/{id}/sounds            the Quran as sounds, for following on the device (404 without a streaming model)
   GET /v1/files/stream/{version}/{name}  the streaming model's files (an address never changes: cached for good)
   WS  /v1/riwayat/{id}/recite            one recitation: audio in; the place and the verdicts out
+  GET /v1/health                         for core's line (talqin/core/line.py): recitations running, temperatures,
+                                         whether new ones are refused (guard.py)
 
 The addresses from before /v1 (/api/...) answer for the default riwayah, for pages built before; remove them once
 none is left.
@@ -18,6 +20,7 @@ from fastapi.responses import FileResponse, Response
 
 from ..session import Session
 from ..web import AUDIO, allowed, feed, packed, send_packed  # noqa: F401  (packed: app.py takes it from here)
+from . import guard
 
 router = APIRouter()
 engines = {}  # riwayah id -> Engine, the default riwayah first (filled at startup)
@@ -68,11 +71,24 @@ def stream_file(version: str, name: str):
     raise HTTPException(404)
 
 
+@router.get("/v1/health")
+def health():
+    return guard.health(next(iter(engines.values())).ear.device if engines else "")
+
+
 @router.websocket("/v1/riwayat/{rid}/recite")
 async def recite(socket: WebSocket, rid: str):
     if rid not in engines or not allowed(socket):
         await socket.close(code=1008)
         return
+    if await asyncio.to_thread(guard.refusing):  # too hot, or an update is waiting: core's line sends them elsewhere
+        await socket.close(code=1013)
+        return
+    with guard.Running():
+        await recite_here(socket, rid)
+
+
+async def recite_here(socket, rid):
     await socket.accept()
     loop = asyncio.get_running_loop()
 

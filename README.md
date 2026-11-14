@@ -20,7 +20,9 @@ Talqin is three repos:
   `talqin/core/tracker.py`, is the Python copy of the devices' tracker (`packages/tracker`), checked step by step
   against it (`python -m talqin.core.test_trace`).
 - **The judging server** (`talqin/api`, what `./run.sh` starts, on a GPU): the big model, which checks mistakes. The
-  production server will hand it the phrases to judge, once it is hosted.
+  production server relays each checking recitation to it, through a waiting line and the readers' plans
+  (`talqin/core/line.py`, `judge.py`, `plans.py`); for now it runs at home, through a WireGuard tunnel
+  (`deploy/private/README.md`).
 
 ## What it does
 
