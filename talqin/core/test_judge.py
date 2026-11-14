@@ -271,15 +271,16 @@ def test_what_was_used_is_kept_when_the_app_goes_at_once(setup, monkeypatch):
         return judge.Who("u1", "basic", left_words=3, spent=lambda w, s: used.append((w, s)))
 
     monkeypatch.setattr(judge, "may_check", reader)
-    with client.websocket_connect("/v1/riwayat/warsh/recite") as ws:
-        ws.send_text(json.dumps(start()))
-        assert ws.receive_json()["type"] == "started"
-        for _ in range(3):
-            ws.send_bytes(SECOND)
-        assert until(ws, "following")[-1]["why"] == "limit"
-    # the app went away at once: the words and seconds are kept all the same
-    for _ in range(50):
-        if used:
-            break
-        b.run(asyncio.sleep(0.05))
+    with client:  # the server's loop goes on after the app's socket (as uvicorn's does)
+        with client.websocket_connect("/v1/riwayat/warsh/recite") as ws:
+            ws.send_text(json.dumps(start()))
+            assert ws.receive_json()["type"] == "started"
+            for _ in range(3):
+                ws.send_bytes(SECOND)
+            assert until(ws, "following")[-1]["why"] == "limit"
+        # the app went away at once: the words and seconds are kept all the same
+        for _ in range(100):
+            if used:
+                break
+            b.run(asyncio.sleep(0.05))
     assert used and used[0][0] >= 3 and used[0][1] >= 2

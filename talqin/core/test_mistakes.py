@@ -31,8 +31,10 @@ def test_the_clip_of_a_marked_word():
                        {"w": 6, "v": "letter", "t0": 1.0, "t1": 1.5, "exp": "هَاذَا", "got": "هَاذْءْ"},
                        {"w": 7, "v": "unsure", "t0": 1.6, "t1": 2.0, "kind": "tashkeel"},
                        {"w": 8, "v": "missing"}]}
-    (word, verdict, exp, got, clip), = c.marked(piece)  # only the sure mistake
-    assert (word, verdict, exp, got) == (6, "letter", "هَاذَا", "هَاذْءْ") and np.array_equal(clip, pcm)
+    sure, unsure = c.marked(piece)  # the mistake, and the unsure word (with the kind it may be)
+    word, verdict, exp, got, clip, kind = sure
+    assert (word, verdict, exp, got, kind) == (6, "letter", "هَاذَا", "هَاذْءْ", "letter") and np.array_equal(clip, pcm)
+    assert (unsure[0], unsure[1], unsure[5]) == (7, "unsure", "tashkeel")
 
 
 def test_float_audio_and_the_kept_seconds():

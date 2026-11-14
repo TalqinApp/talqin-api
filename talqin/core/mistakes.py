@@ -1,5 +1,5 @@
-"""Pro's saved mistakes: a short FLAC clip of each word the judge marked as a mistake (a letter or its tashkeel; not
-the unsure ones), cut here from the audio sent to the judge, with the expected word, what was heard, and when. Mistake
+"""Pro's saved mistakes: a short FLAC clip of each word the judge marked (a letter or its tashkeel mistaken, or unsure,
+with the kind it may be), cut here from the audio sent to the judge, with the expected word, what was heard, and when. Mistake
 clips only, never whole recitations; kept MISTAKES_DAYS days and at most MISTAKES_MB per reader, the oldest going
 first; the reader can delete them all. The history stays when the plan ends (until its days are over), so it is there
 again on renewal.
@@ -33,7 +33,7 @@ SR = 16000
 KEEP_S = 200  # audio kept to cut from: the judge answers a few seconds after, or after the wait in line (<= 150 s)
 PAD_S = 0.15  # around the word
 LONGEST_S = 4.0  # a clip, at most
-MARKED = ("letter", "tashkeel")
+MARKED = ("letter", "tashkeel", "unsure")
 MARKS = re.compile("[ؐ-ًؚ-ٰٟۖ-ۭ]")  # tashkeel and Quranic marks
 
 SCHEMA = """
@@ -48,7 +48,9 @@ create table if not exists mistakes (
   heard text,
   bytes integer not null);
 create index if not exists mistakes_uid on mistakes (uid, id desc);
+alter table mistakes add column if not exists kind text;
 """
+# kind: what the mistake is about, letter or tashkeel (an unsure word's too, as the judge thinks it may be)
 accounts.more_schema.append(SCHEMA)
 
 
@@ -79,13 +81,15 @@ class Clips:
         return pcm if len(pcm) >= 0.1 * SR else None
 
     def marked(self, piece):
-        """The piece's marked words, each with its clip: [(word, verdict, expected, heard, int16 samples)]."""
+        """The piece's marked words, each with its clip: [(word, verdict, expected, heard, int16 samples, kind)]."""
         out = []
         for w in piece.get("words") or []:
             if w.get("v") in MARKED and isinstance(w.get("t0"), (int, float)) and isinstance(w.get("t1"), (int, float)):
                 pcm = self.cut(float(w["t0"]), float(w["t1"]))
                 if pcm is not None:
-                    out.append((int(w["w"]), w["v"], str(w.get("exp", ""))[:80], str(w.get("got", ""))[:80], pcm))
+                    kind = w.get("kind") if w["v"] == "unsure" else w["v"]
+                    out.append((int(w["w"]), w["v"], str(w.get("exp", ""))[:80], str(w.get("got", ""))[:80], pcm,
+                                kind if kind in ("letter", "tashkeel") else None))
         return out
 
 
@@ -103,11 +107,12 @@ def save(uid, riwayah, items):
     folder = DIR / uid
     folder.mkdir(parents=True, exist_ok=True)
     with accounts.pool.connection() as conn:
-        for word, verdict, exp, got, pcm in items:
+        for word, verdict, exp, got, pcm, *rest in items:
+            kind = rest[0] if rest else (verdict if verdict in ("letter", "tashkeel") else None)
             data = flac(pcm)
-            mid = conn.execute("""insert into mistakes (uid, riwayah, word, verdict, expected, heard, bytes)
-                                  values (%s, %s, %s, %s, %s, %s, %s) returning id""",
-                               (uid, riwayah, word, verdict, exp, got, len(data))).fetchone()[0]
+            mid = conn.execute("""insert into mistakes (uid, riwayah, word, verdict, expected, heard, bytes, kind)
+                                  values (%s, %s, %s, %s, %s, %s, %s, %s) returning id""",
+                               (uid, riwayah, word, verdict, exp, got, len(data), kind)).fetchone()[0]
             (folder / f"{mid}.flac").write_bytes(data)
         trim(conn, uid)
 
@@ -148,7 +153,8 @@ accounts.on_forget.append(forget)
 
 
 def letters(rows):
-    """The letters (or marks) most often mistaken: where the heard word differs from the expected one."""
+    """The letters (or marks) most often mistaken: where the heard word differs from the expected one (rows: kind,
+    expected, heard; an unsure word counts by the kind it may be)."""
     count = Counter()
     for verdict, exp, got in rows:
         if not exp or not got:
@@ -175,10 +181,10 @@ def _needs(feature):
 @router.get("")
 def history(before: int = 0, uid: str = Depends(_needs("voice_history"))):
     with accounts.pool.connection() as conn:
-        rows = conn.execute("""select id, at, riwayah, word, verdict, expected, heard from mistakes where uid = %s
+        rows = conn.execute("""select id, at, riwayah, word, verdict, expected, heard, kind from mistakes where uid = %s
                                and (%s = 0 or id < %s) order by id desc limit 100""", (uid, before, before)).fetchall()
     return {"mistakes": [{"id": i, "at": at.isoformat(timespec="seconds"), "riwayah": r, "word": w, "verdict": v,
-                          "expected": e, "heard": h} for i, at, r, w, v, e, h in rows],
+                          "expected": e, "heard": h, "kind": k} for i, at, r, w, v, e, h, k in rows],
             "more": len(rows) == 100}
 
 
@@ -188,8 +194,8 @@ def stats(uid: str = Depends(_needs("mistake_stats"))):
         words = conn.execute("""select word, count(*) from mistakes where uid = %s group by word order by count(*) desc,
                                 word limit 20""", (uid,)).fetchall()
         kinds = conn.execute("select verdict, count(*) from mistakes where uid = %s group by verdict", (uid,)).fetchall()
-        rows = conn.execute("select verdict, expected, heard from mistakes where uid = %s order by id desc limit 5000",
-                            (uid,)).fetchall()
+        rows = conn.execute("""select coalesce(kind, verdict), expected, heard from mistakes where uid = %s
+                               order by id desc limit 5000""", (uid,)).fetchall()
         weeks = conn.execute("""select w, sum(m), sum(c) from (
                                   select date_trunc('week', (at at time zone 'UTC') + interval '25 hours')::date as w,
                                          count(*) as m, 0 as c from mistakes where uid = %s group by 1

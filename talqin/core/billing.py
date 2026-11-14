@@ -1,9 +1,16 @@
 """Paying for a plan with Chargily Pay V2 (EDAHABIA, CIB), from the website (talqin.app/plans, web.talqin.app) and the
 GitHub APK; never from the Google Play build. The reader asks for a checkout here; Chargily's page takes the payment
-and calls the webhook; the plan starts for a month (or goes on a month more). Changing plan: the unused days of the
-plan before become days of the new one, by price. A webhook received twice does nothing more (the checkout's id).
+and calls the webhook; the plan starts. A payment buys 30 days:
+  new       no paid plan now: from now
+  extend    the same plan: 30 days more, after the ones paid
+  upgrade   a higher plan: from now; the unused days of the lower one (by its price) come off the price (at least
+            CHARGILY_MIN), and it ends now
+  later     a lower plan: after the higher one ends
+A webhook received twice does nothing more (the checkout's id).
 
-  POST /v1/billing/checkout   {plan, back?} -> {url}: Chargily's page (a signed-in reader)
+  GET  /v1/billing/quotes     what each plan costs the reader now, and what it gives: [{plan, price, kind, starts, ends,
+                              credit}]
+  POST /v1/billing/checkout   {plan, back?} -> {url}: Chargily's page (a signed-in reader), at the quote's price
   POST /v1/billing/chargily   Chargily's webhook, checked by its signature (HMAC-SHA256 of the body, the secret key)
   GET  /v1/staff/income       payments by month (the dashboard)
 
@@ -17,13 +24,13 @@ import json
 import os
 import urllib.error
 import urllib.request
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 
 from . import accounts
-from .plans import PAID, PRICES, now
+from .plans import ORDER, PAID, PRICES, iso, now
 from .recordings import staff
 
 MODE = os.environ.get("CHARGILY_MODE", "off")
@@ -34,6 +41,7 @@ BACK = os.environ.get("BILLING_BACK", "https://talqin.app/plans")
 WEBHOOK = os.environ.get("BILLING_WEBHOOK", "https://core.talqin.app/v1/billing/chargily")
 BACKS = ("https://talqin.app", "https://web.talqin.app", "talqin://")  # where a reader may be sent back
 MONTH = 30  # days a payment buys
+MIN_CHARGE = int(os.environ.get("CHARGILY_MIN", "50"))  # the smallest payment taken, in dinars
 
 router = APIRouter()
 
@@ -56,6 +64,44 @@ def chargily(path, body):
         raise HTTPException(502, f"chargily: {e}") from e
 
 
+def paid_plans(conn, uid, at):
+    """The reader's paid plans running or to come: [(id, plan, starts, ends)]."""
+    return conn.execute("""select id, plan, starts, least(ended, ends) from plan_grants where uid = %s
+                           and source = 'chargily' and %s < least(ended, ends) order by starts""", (uid, at)).fetchall()
+
+
+def quote(conn, uid, plan, at=None):
+    """What paying for [plan] now costs and gives (the module's kinds): {plan, price, kind, starts, ends, credit}."""
+    at = at or now()
+    full, day = PRICES[plan], timedelta(days=1)
+    grants = paid_plans(conn, uid, at)
+    running = [g for g in grants if g[2] <= at]
+    best = max(running, key=lambda g: ORDER[g[1]]) if running else None
+    same = [g for g in grants if g[1] == plan]
+    if best is None and not same:
+        kind, starts, price, extra = "new", at, full, timedelta(0)
+    elif best is not None and ORDER[plan] > ORDER[best[1]]:
+        lower = [g for g in grants if ORDER[g[1]] < ORDER[plan]]
+        credit = sum(PRICES.get(p, 0) * (e - max(s, at)) / (MONTH * day) for _, p, s, e in lower)
+        price = max(MIN_CHARGE, round(full - credit))
+        left = max(0.0, credit - (full - price))  # more than the price: as days of the new plan
+        kind, starts, extra = "upgrade", at, left / full * MONTH * day
+        return {"plan": plan, "price": price, "kind": kind, "starts": iso(starts),
+                "ends": iso(starts + MONTH * day + extra), "credit": round(credit)}
+    elif same:
+        kind, starts, price, extra = "extend", max(e for *_, e in same), full, timedelta(0)
+    else:  # a lower plan than the one running: after it
+        kind, starts, price, extra = "later", max(e for *_, e in grants), full, timedelta(0)
+    return {"plan": plan, "price": price, "kind": kind, "starts": iso(starts), "ends": iso(starts + MONTH * day + extra),
+            "credit": 0}
+
+
+@router.get("/v1/billing/quotes")
+def quotes(uid: str = Depends(accounts.reader)):
+    with accounts.pool.connection() as conn:
+        return {"quotes": [quote(conn, uid, p) for p in PAID if p in PRICES], "open": open_now()}
+
+
 class Checkout(BaseModel):
     plan: str
     back: str = ""
@@ -69,14 +115,17 @@ def checkout(body: Checkout, uid: str = Depends(accounts.reader)):
     if body.plan not in PAID or body.plan not in PRICES:
         raise HTTPException(422, "no such plan")
     back = body.back if body.back.startswith(BACKS) else BACK
-    c = chargily("/checkouts", {
-        "amount": PRICES[body.plan], "currency": "dzd", "locale": body.locale if body.locale in ("ar", "en", "fr") else "ar",
-        "success_url": back, "failure_url": back, "webhook_endpoint": WEBHOOK,
-        "description": f"Talqin {body.plan} ({MONTH} days)", "metadata": {"uid": uid, "plan": body.plan}})
     with accounts.pool.connection() as conn:
-        conn.execute("""insert into checkouts (id, uid, plan, amount) values (%s, %s, %s, %s)
-                        on conflict (id) do nothing""", (c["id"], uid, body.plan, PRICES[body.plan]))
-    return {"url": c["checkout_url"]}
+        q = quote(conn, uid, body.plan)
+    c = chargily("/checkouts", {
+        "amount": q["price"], "currency": "dzd", "locale": body.locale if body.locale in ("ar", "en", "fr") else "ar",
+        "success_url": back, "failure_url": back, "webhook_endpoint": WEBHOOK,
+        "description": f"Talqin {body.plan} ({q['kind']}, {MONTH} days)",
+        "metadata": {"uid": uid, "plan": body.plan, "kind": q["kind"]}})
+    with accounts.pool.connection() as conn:
+        conn.execute("""insert into checkouts (id, uid, plan, amount, kind) values (%s, %s, %s, %s, %s)
+                        on conflict (id) do nothing""", (c["id"], uid, body.plan, q["price"], q["kind"]))
+    return {"url": c["checkout_url"], "price": q["price"], "kind": q["kind"]}
 
 
 SCHEMA = """
@@ -88,6 +137,7 @@ create table if not exists checkouts (
   status text not null default 'pending',
   created timestamptz not null default now(),
   updated timestamptz not null default now());
+alter table checkouts add column if not exists kind text;
 """
 accounts.more_schema.append(SCHEMA)
 # checkouts: each one asked for, and what Chargily said of it (paid, failed, canceled); a paid one is a plan_grants
@@ -100,25 +150,20 @@ def signed(body: bytes, signature: str):
 
 
 def credit(conn, uid, plan, ref, amount, at=None):
-    """A month of [plan] from now, paid (checkout [ref]); the days left of another paid plan become days of this one,
-    by price; the same plan goes on a month more. Nothing when [ref] was credited already."""
+    """[plan] paid (checkout [ref]): 30 days as the quote says now (new, extend, upgrade: the lower plans end now,
+    later). Nothing when [ref] was credited already."""
     at = at or now()
     if conn.execute("select 1 from plan_grants where ref = %s", (ref,)).fetchone():
         return False
-    running = conn.execute("""select id, plan, ends from plan_grants where uid = %s and source = 'chargily'
-                              and starts <= %s and %s < least(ended, ends) order by ends desc""", (uid, at, at)).fetchall()
-    starts, extra = at, timedelta(0)
-    for gid, p, ends in running:
-        if p == plan:
-            starts = max(starts, ends)  # the same plan: a month more, after this one
-        elif p in PRICES and plan in PRICES:
-            left = ends - at  # its value, as days of the new plan
-            extra += left * PRICES[p] / PRICES[plan]
-            conn.execute("update plan_grants set ended = %s where id = %s", (at, gid))
+    q = quote(conn, uid, plan, at)
+    if q["kind"] == "upgrade":
+        conn.execute("""update plan_grants set ended = %s where uid = %s and source = 'chargily' and %s < least(ended, ends)
+                        and plan = any(%s)""", (at, uid, at, [p for p in PAID if ORDER[p] < ORDER[plan]]))
+    starts = datetime.fromisoformat(q["starts"])
     conn.execute("""insert into plan_grants (uid, plan, starts, ends, source, ref, amount, note)
                     values (%s, %s, %s, %s, 'chargily', %s, %s, %s)""",
-                 (uid, plan, starts, starts + timedelta(days=MONTH) + extra, ref, amount,
-                  f"+{round(extra.total_seconds() / 86400, 1)} days from the plan before" if extra else None))
+                 (uid, plan, starts, datetime.fromisoformat(q["ends"]), ref, amount,
+                  f"{q['kind']}" + (f", {q['credit']} DA of the plan before" if q["credit"] else "")))
     return True
 
 

@@ -1,0 +1,83 @@
+"""Readers' reports on verdicts (reports.py), on a real PostgreSQL: Medium and Pro only; a recitation's word with its
+sound, or a saved mistake with its clip; once per word; the team's list, sound and review.
+
+Run:  TALQIN_TEST_DATABASE=postgresql://talqin:test@127.0.0.1:55432/talqin python -m pytest talqin/core/test_reports.py
+"""
+import json
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from . import accounts, mistakes, recordings, reports
+from .test_accounts import KEY, URL, as_
+from .test_mistakes import item
+
+STAFF = {"Authorization": "Bearer staff-key"}
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    if not URL:
+        pytest.skip("no TALQIN_TEST_DATABASE")
+    monkeypatch.setattr(accounts, "signing_key", lambda t: KEY.public_key())
+    monkeypatch.setattr(accounts, "DATABASE", URL)
+    monkeypatch.setattr(recordings, "STAFF_TOKEN", "staff-key")
+    monkeypatch.setattr(mistakes, "DIR", tmp_path)
+    accounts.open_db()
+    with accounts.pool.connection() as conn:
+        conn.execute("truncate readers, plan_grants, trials, usage, quota, mistakes, reports cascade")
+    app = FastAPI()
+    app.include_router(reports.router)
+    yield TestClient(app)
+    accounts.close_db()
+
+
+def plan(uid, name):
+    with accounts.pool.connection() as conn:
+        conn.execute("""insert into plan_grants (uid, plan, starts, ends, source) values (%s, %s, now() - interval '1 day',
+                        now() + interval '29 days', 'staff')""", (uid, name))
+
+
+def send(client, uid, audio=b"RIFF....WAVEfmt ", **data):
+    data = {"word": 64875, "verdict": "letter", "kind": "letter", "expected": "a", "heard": "b", "conf": 61,
+            "details": {"ways": [{"got": "a", "when": "..."}], "app": "1.3.0"}, "reason": "heard_wrong", **data}
+    files = {"audio": ("word.wav", audio, "audio/wav")} if audio else None
+    return client.post("/v1/me/reports", headers=as_(uid), data={"data": json.dumps(data)}, files=files)
+
+
+def test_medium_and_pro_only(client):
+    plan("b", "basic")
+    assert send(client, "b", session="r1:64875").status_code == 403
+    plan("m", "medium")
+    assert send(client, "m", session="r1:64875", reason="because").status_code == 422
+    assert send(client, "m").status_code == 422  # neither a recitation's word nor a saved mistake
+
+
+def test_a_word_reported_once_with_its_sound(client, tmp_path):
+    plan("m", "medium")
+    r = send(client, "m", session="r1:64875", note="I said it right")
+    assert r.json()["reported"] and r.json()["id"]
+    assert send(client, "m", session="r1:64875").json() == {"reported": True, "again": True}
+    assert send(client, "m", session="r1:64876").json()["id"] != r.json()["id"]  # another word: another report
+    got = client.get("/v1/staff/reports?status=new", headers=STAFF).json()
+    assert got["counts"] == {"new": 2} and got["reports"][1]["note"] == "I said it right"
+    assert got["reports"][1]["details"]["ways"][0]["got"] == "a" and got["reports"][1]["audio"]
+    a = client.get(f"/v1/staff/reports/{r.json()['id']}/audio", headers=STAFF)
+    assert a.status_code == 200 and a.content.startswith(b"RIFF")
+    assert client.post(f"/v1/staff/reports/{r.json()['id']}", headers=STAFF, json={"status": "fixed"}).json()["ok"]
+    assert client.get("/v1/staff/reports?status=fixed", headers=STAFF).json()["counts"] == {"new": 1, "fixed": 1}
+    assert client.get("/v1/staff/reports", headers={"Authorization": "Bearer nope"}).status_code == 401
+
+
+def test_a_saved_mistake(client, tmp_path):
+    plan("p", "pro")
+    mistakes.save("p", "warsh", [item(64875)])
+    with accounts.pool.connection() as conn:
+        mid = conn.execute("select id from mistakes where uid = 'p'").fetchone()[0]
+    r = send(client, "p", audio=None, mistake=mid)
+    assert r.status_code == 200
+    a = client.get(f"/v1/staff/reports/{r.json()['id']}/audio", headers=STAFF)
+    assert a.content[:4] == b"fLaC"  # its own copy of the clip
+    plan("q", "pro")
+    assert send(client, "q", audio=None, mistake=mid).status_code == 404  # not theirs

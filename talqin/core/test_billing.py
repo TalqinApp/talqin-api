@@ -74,7 +74,7 @@ def test_a_checkout(client):
     cid = buy(client, "a", "pro")
     path, body = client.asked[-1]
     assert path == "/checkouts" and body["amount"] == 850 and body["currency"] == "dzd"
-    assert body["metadata"] == {"uid": "a", "plan": "pro"} and body["success_url"] == "https://talqin.app/plans"
+    assert body["metadata"] == {"uid": "a", "plan": "pro", "kind": "new"} and body["success_url"] == "https://talqin.app/plans"
     client.post("/v1/billing/checkout", headers=as_("a"), json={"plan": "basic", "back": "https://evil.example"})
     assert client.asked[-1][1]["success_url"] == billing.BACK  # only our own pages
     assert cid
@@ -102,21 +102,37 @@ def test_failed_and_short_payments_give_nothing(client):
         assert conn.execute("select count(*) from plan_grants").fetchone()[0] == 0
 
 
-def test_more_of_the_same_and_changing_plan(client):
-    hook(client, buy(client, "a", "medium"))
-    hook(client, buy(client, "a", "medium"))  # a month more, after the first
+def test_more_of_the_same_upgrades_and_later(client):
+    hook(client, buy(client, "a", "medium"), amount=750)
+    q = {x["plan"]: x for x in client.get("/v1/billing/quotes", headers=as_("a")).json()["quotes"]}
+    assert (q["medium"]["kind"], q["medium"]["price"]) == ("extend", 750)
+    assert q["basic"]["kind"] == "later" and q["pro"]["kind"] == "upgrade"
+    assert q["pro"]["price"] == 850 - 750 + 0  # 30 days of Medium unused: all of it off the price (at least the minimum)
+    hook(client, buy(client, "a", "medium"), amount=750)  # 30 days more, after the first
     with accounts.pool.connection() as conn:
-        ends = conn.execute("select max(ends) - min(starts) from plan_grants where uid = 'a'").fetchone()[0]
-        assert ends == timedelta(days=60)
+        assert conn.execute("select max(ends) - min(starts) from plan_grants where uid = 'a'").fetchone()[0] == timedelta(days=60)
         conn.execute("update plan_grants set starts = starts - interval '40 days', ends = ends - interval '40 days'"
                      " where uid = 'a'")  # 20 days of Medium left
-    hook(client, buy(client, "a", "pro"))
+    q = {x["plan"]: x for x in client.get("/v1/billing/quotes", headers=as_("a")).json()["quotes"]}
+    assert q["pro"]["kind"] == "upgrade" and q["pro"]["credit"] == 500 and q["pro"]["price"] == 350
+    hook(client, buy(client, "a", "pro"), amount=350)
     with accounts.pool.connection() as conn:
-        pro = conn.execute("select ends - starts from plan_grants where uid = 'a' and plan = 'pro'").fetchone()[0]
-        left = conn.execute("select count(*) from plan_grants where uid = 'a' and plan = 'medium' and ended is null and "
-                            "ends > now()").fetchone()[0]
-    assert left == 0  # Medium ends, its days become Pro's
-    assert abs(pro - timedelta(days=30 + 20 * 750 / 850)) < timedelta(minutes=5)
+        pro = conn.execute("select ends - starts, amount from plan_grants where uid = 'a' and plan = 'pro'").fetchone()
+        medium_left = conn.execute("select count(*) from plan_grants where uid = 'a' and plan = 'medium' and "
+                                   "least(ended, ends) > now()").fetchone()[0]
+    assert pro == (timedelta(days=30), 350) and medium_left == 0  # Medium ends now; Pro 30 days from now
+    assert client.get("/v1/me/plan", headers=as_("a")).json()["plan"] == "pro"
+
+
+def test_more_credit_than_the_price_becomes_days(client):
+    for _ in range(3):  # 90 days of Basic (900 DA) bought ahead
+        hook(client, buy(client, "b", "basic"), amount=300)
+    q = {x["plan"]: x for x in client.get("/v1/billing/quotes", headers=as_("b")).json()["quotes"]}
+    assert q["pro"]["price"] == billing.MIN_CHARGE  # the least Chargily takes
+    hook(client, buy(client, "b", "pro"), amount=billing.MIN_CHARGE)
+    with accounts.pool.connection() as conn:
+        days = conn.execute("select ends - starts from plan_grants where uid = 'b' and plan = 'pro'").fetchone()[0]
+    assert days > timedelta(days=30)  # the rest of the 900 DA as more days of Pro
 
 
 def test_income(client):

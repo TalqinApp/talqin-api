@@ -19,6 +19,7 @@ Run:  uvicorn talqin.core.app:app   (deploy/README.md; the data from `python -m 
   .../v1/me/mistakes...                   Pro's saved mistakes: clips, history, statistics (mistakes.py)
   .../v1/staff/readers...                 the staff's tools for the plans: give, end, quota, trial (staff.py)
   POST /v1/billing/checkout, /chargily    paying for a plan with Chargily (billing.py)
+  POST /v1/me/reports                     a word the reader thinks was judged wrong, with its sound (reports.py)
 """
 import asyncio
 import json
@@ -35,7 +36,7 @@ from .. import config
 from ..riwayat import served
 from ..stream import StreamModel
 from ..web import AUDIO, allowed, packed, pcm, send_packed
-from . import accounts, billing, devices, judge, mistakes, plans, recordings, staff
+from . import accounts, billing, devices, judge, mistakes, plans, recordings, reports, staff
 from .hearing import recognizer
 from .session import FollowSession
 from .sounds import Sounds, SoundsLocator
@@ -110,6 +111,7 @@ def create_app():
     app.include_router(mistakes.router)
     app.include_router(staff.router)
     app.include_router(billing.router)
+    app.include_router(reports.router)
 
     @app.middleware("http")
     async def caching(request, call_next):
