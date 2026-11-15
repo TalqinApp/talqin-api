@@ -24,6 +24,7 @@ Run:  uvicorn talqin.core.app:app   (deploy/README.md; the data from `python -m 
 import asyncio
 import json
 import os
+import re
 import threading
 from contextlib import asynccontextmanager
 
@@ -36,7 +37,7 @@ from .. import config
 from ..riwayat import served
 from ..stream import StreamModel
 from ..web import AUDIO, allowed, packed, pcm, send_packed
-from . import accounts, billing, devices, judge, mistakes, plans, recordings, reports, staff
+from . import accounts, billing, devices, judge, limits, mistakes, plans, recordings, reports, staff
 from .hearing import recognizer
 from .session import FollowSession
 from .sounds import Sounds, SoundsLocator
@@ -44,6 +45,14 @@ from .sounds import Sounds, SoundsLocator
 FILES = "/v1/files/"  # the streaming model's files: never compressed, cached for good
 WEBSITE = os.environ.get("TALQIN_WEBSITE", "https://talqin.app")
 MIN_APP = os.environ.get("TALQIN_MIN_APP", "0.2.0")  # older apps are asked to update
+DOCS = os.environ.get("TALQIN_DOCS") == "1"  # FastAPI's pages of the API (/docs): only where asked, never in production
+MB = limits.MB
+BODIES = [  # the biggest request each takes; others: 2 MB (limits.py)
+    ("PUT", re.compile(r"^/v1/(me|devices/[^/]+)/recordings/[^/]+$"), recordings.MAX_BYTES + 2 * MB),
+    ("POST", re.compile(r"^/v1/me/reports$"), reports.MAX_AUDIO + 2 * MB),
+    ("PUT", re.compile(r"^/v1/me/docs/[^/]+$"), accounts.MAX_DOC + MB),
+    ("POST", re.compile(r"^/v1/me/sessions$"), 4 * MB),
+]
 
 
 class Core:
@@ -100,7 +109,9 @@ class Gzip(GZipMiddleware):
 
 def create_app():
     app = FastAPI(title="Talqin API", version="1.0", lifespan=lifespan,
-                  description="Quran recitation: follow it and find the ayah. Messages: docs/protocol.md.")
+                  description="Quran recitation: follow it and find the ayah. Messages: docs/protocol.md.",
+                  docs_url="/docs" if DOCS else None, redoc_url="/redoc" if DOCS else None,
+                  openapi_url="/openapi.json" if DOCS else None)
     app.add_middleware(Gzip, minimum_size=1000)
     app.add_middleware(CORSMiddleware, allow_origins=["*"] if "*" in config.ORIGINS else config.ORIGINS,
                        allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["*"])
@@ -120,7 +131,14 @@ def create_app():
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         else:
             response.headers["Cache-Control"] = "no-cache"
+        response.headers["X-Content-Type-Options"] = "nosniff"  # a file is what its type says, never a page
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.url.scheme == "https":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
         return response
+
+    app.add_middleware(limits.BodyLimit, rules=BODIES)  # the outermost: before anything reads the body
 
     @app.get("/v1/config")
     def app_config():
@@ -155,38 +173,48 @@ def create_app():
     def health():
         return {"ok": True}
 
+    sockets = limits.Sockets()  # this worker's recitations open now
+
     @app.websocket("/v1/riwayat/{rid}/recite")
     async def recite(socket: WebSocket, rid: str):
         if rid not in cores or not allowed(socket):
             await socket.close(code=1008)
             return
-        await socket.accept()
-        loop = asyncio.get_running_loop()
-        lock = asyncio.Lock()
+        addr = limits.address(socket.headers, socket.client)
+        if not sockets.take(addr):
+            await socket.close(code=1013)  # too many at once (from this address, or here): later
+            return
+        try:
+            await socket.accept()
+            loop = asyncio.get_running_loop()
+            lock = asyncio.Lock()
 
-        async def say_text(text):
-            async with lock:
-                await socket.send_text(text)
+            async def say_text(text):
+                async with lock:
+                    await socket.send_text(text)
 
-        async def say(msg):
-            await say_text(json.dumps(msg, ensure_ascii=False))
+            async def say(msg):
+                await say_text(json.dumps(msg, ensure_ascii=False))
 
-        def send(msg):  # from the follow session's thread
-            try:
-                asyncio.run_coroutine_threadsafe(say(msg), loop).result(timeout=10)
-            except Exception:  # the app went away
-                pass
+            def send(msg):  # from the follow session's thread
+                try:
+                    asyncio.run_coroutine_threadsafe(say(msg), loop).result(timeout=10)
+                except Exception:  # the app went away
+                    pass
 
-        session = FollowSession(cores[rid], send)
-        threading.Thread(target=session.run, daemon=True).start()
-        await route(socket, session.inbox, judge.Relay(rid, say, say_text))
+            session = FollowSession(cores[rid], send)
+            threading.Thread(target=session.run, daemon=True).start()
+            await route(socket, session.inbox, judge.Relay(rid, say, say_text), limits.Pace())
+        finally:
+            sockets.give_back(addr)
 
     return app
 
 
-async def route(socket, inbox, relay):
+async def route(socket, inbox, relay, pace=None):
     """The app's messages, each to its recitation: the judge's (relay) for one that checks mistakes, else this
-    server's follow session (its inbox: ("control", message), ("audio", float32 samples), then ("close", None))."""
+    server's follow session (its inbox: ("control", message), ("audio", float32 samples), then ("close", None)).
+    Audio faster than pace allows ends the connection (1008); a message that is not a JSON object is let go."""
     int16 = False
     try:
         while True:
@@ -194,12 +222,20 @@ async def route(socket, inbox, relay):
             if msg["type"] == "websocket.disconnect":
                 break
             if msg.get("bytes") is not None:
+                if pace is not None and not pace.take(len(msg["bytes"]) / (2 if int16 else 4) / 16000):
+                    await socket.close(code=1008)
+                    break
                 if relay.on:
                     await relay.audio(msg["bytes"])
                 else:
                     inbox.put(("audio", pcm(msg["bytes"], int16)))
             elif msg.get("text"):
-                control = json.loads(msg["text"])
+                try:
+                    control = json.loads(msg["text"])
+                except ValueError:
+                    continue
+                if not isinstance(control, dict):
+                    continue
                 if control.get("type") == "start":
                     await relay.end()  # a new recitation: a checking one before it is over
                     int16 = control.get("audio") == "int16"  # missing: float32, as apps sent before

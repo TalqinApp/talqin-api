@@ -24,7 +24,7 @@ import numpy as np
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
-from . import accounts
+from . import accounts, limits
 
 DIR = Path(os.environ.get("MISTAKES_DIR", "/data/mistakes"))
 DAYS = int(os.environ.get("MISTAKES_DAYS", "90"))
@@ -102,7 +102,7 @@ def flac(pcm):
 
 def save(uid, riwayah, items):
     """The marked words of a piece, kept (a file each, and a row), then the reader's oldest beyond the cap let go."""
-    if not items or accounts.pool is None:
+    if not items or accounts.pool is None or not limits.disk_ok(DIR):  # the disk nearly full: none kept meanwhile
         return
     folder = DIR / uid
     folder.mkdir(parents=True, exist_ok=True)

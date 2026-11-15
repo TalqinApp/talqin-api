@@ -12,6 +12,8 @@ A worker (judge.py) asks for a place over TCP, one JSON line each way:
     -> {"type": "go", "url": "ws://10.0.0.2:8791"}   a place, kept until the worker closes the connection
     -> {"type": "full"}   ranks 0 and 1: no place within OVERFLOW_AFTER seconds, or no judge (overflow())
     -> {"type": "busy"}   the trial: no place within TRIAL_WAIT seconds, or no judge
+    -> {"type": "replaced"}   the same "who" asked again (another recitation of the same account): one place, or one
+                              wait, per account, for the newest; this connection is closed
   {"want": "status"} -> {"up", "places", "used", "waiting", "brake", "refusing", "gpu_c", "cpu_c"}
 
 Run:  python -m talqin.core.line
@@ -70,6 +72,7 @@ class Line:
         self.brake, self.cool_since = False, None
         self.waiting = []  # Waiters, in arrival order
         self.used = 0  # places given and not yet given back
+        self.holders = {}  # who -> the connection of their place or wait: one per account
         self.hold_s = 240.0  # how long a place is kept, on average (for the wait shown)
 
     # -- places
@@ -120,6 +123,15 @@ class Line:
             send({"type": self.overflow(rank)})
             log(event="place", who=who, plan=plan, rank=rank, result=self.overflow(rank), why="judge down")
             return
+        if who:
+            old = self.holders.get(who)
+            if old is not None:  # the same account's other recitation: the newest has it
+                try:
+                    old.write(b'{"type": "replaced"}\n')
+                    old.close()
+                except Exception:
+                    pass
+            self.holders[who] = writer
         w = Waiter(rank, asyncio.get_running_loop().create_future())
         self.waiting.append(w)
         self.dispatch()
@@ -158,6 +170,8 @@ class Line:
             self.waiting.remove(w)
             if got:
                 self.used -= 1
+            if who and self.holders.get(who) is writer:
+                del self.holders[who]
             self.dispatch()
             log(event="place", who=who, plan=plan, rank=rank, result=result, waited=round(waited, 1),
                 held=round(held, 1))

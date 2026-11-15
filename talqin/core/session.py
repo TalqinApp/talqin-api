@@ -3,8 +3,11 @@ audio in, the place out, with the same small model and the same tracker as the d
 (docs/protocol.md): "started", then "interim" and "piece" messages, then "done" after "stop".
 
 Checking mistakes needs the big model, on the judge server; while there is none, a recitation that asks for it is
-answered with an error (the app shows mistake checking as coming soon)."""
+answered with an error (the app shows mistake checking as coming soon). At most TALQIN_MAX_FOLLOW (8) recitations
+are followed at once in a worker (the devices follow nearly all of them themselves); one more is answered "busy"."""
+import os
 import queue
+import threading
 import traceback
 
 import numpy as np
@@ -13,6 +16,9 @@ from .hearing import Hearing
 from .tracker import ALONE, SR, Tracker
 
 BLOCK = SR // 10  # 0.1 s, as the devices feed their tracker
+MAX_FOLLOW = int(os.environ.get("TALQIN_MAX_FOLLOW", "8"))  # followed at once in this worker: the CPU it may take
+_following = 0
+_lock = threading.Lock()
 
 
 def lesson(r, n_words):
@@ -35,12 +41,13 @@ class FollowSession:
         while True:
             kind, data = self.inbox.get()
             if kind == "close":
+                self.off()
                 return
             try:
                 self.handle(kind, data)
-            except Exception as ex:  # keep the session alive; show the problem on the page
+            except Exception:  # keep the session alive; the problem in the log, not to the client
                 traceback.print_exc()
-                self.send({"type": "error", "message": repr(ex)})
+                self.send({"type": "error", "message": "server-error"})
 
     def handle(self, kind, data):
         if kind == "audio":
@@ -55,13 +62,15 @@ class FollowSession:
         t = data.get("type")
         if t == "start":
             if data.get("check"):
-                self.on = False
+                self.off()
                 self.send({"type": "error", "message": "mistakes-unavailable"})
+                return
+            if not self.take():
+                self.send({"type": "error", "message": "busy"})
                 return
             self.hearing.begin()
             self.tracker.start(data.get("word"), ALONE, lesson(data.get("range"), self.core.sounds.n_words))
             self.rest = np.zeros(0, np.float32)
-            self.on = True
             self.send({"type": "started"})
         elif t == "stop":
             if not self.on:
@@ -73,12 +82,31 @@ class FollowSession:
             out = self.tracker.update([], tokens, self.hearing.fed_s + 0.5) + self.tracker.stop()
             for m in out:
                 self.send(m)
-            self.on = False
+            self.off()
             self.send({"type": "done"})
         elif t == "seek" and self.on:
             self.tracker.at(data["word"])
         elif t == "rest":  # the app's next recitation is the judge's (app.py): this one ends without a word
+            self.off()
+
+    def take(self):
+        """A place to follow here (this session's own when it follows already); False when all are taken."""
+        global _following
+        if self.on:
+            return True
+        with _lock:
+            if _following >= MAX_FOLLOW:
+                return False
+            _following += 1
+        self.on = True
+        return True
+
+    def off(self):
+        global _following
+        if self.on:
             self.on = False
+            with _lock:
+                _following -= 1
 
     def hear(self, pcm):
         out = self.tracker.update(pcm, self.hearing.feed(pcm), self.hearing.fed_s)

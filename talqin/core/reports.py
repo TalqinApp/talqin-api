@@ -12,6 +12,7 @@ and see. Once per word: a recitation's word (its recitation and word), or a save
 Reasons: heard_wrong (read right, judged wrong), waqf (the stop not taken into account), another_way (another correct
 way in the riwayah), wrong_word (judged another word than the one read), noise (noise or a cut), other.
 """
+import asyncio
 import json
 import shutil
 
@@ -20,12 +21,14 @@ from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from . import accounts, mistakes
+from . import accounts, limits, mistakes
 from .plans import iso
-from .recordings import staff
+from .recordings import staff, wav_pcm
 
 REASONS = ("heard_wrong", "waqf", "another_way", "wrong_word", "noise", "other")
 MAX_AUDIO = 600_000  # bytes: a word or a short phrase
+MAX_DETAILS = 16_000  # bytes of the judge's details (JSON)
+PER_DAY = 30  # reports a reader may send in a day
 
 SCHEMA = """
 create table if not exists reports (
@@ -64,31 +67,51 @@ router = APIRouter()
 @router.post("/v1/me/reports")
 async def report(data: str = Form(...), audio: UploadFile | None = File(None),
                  uid: str = Depends(accounts.needs("voice_session", always=True))):
+    sound = await audio.read(MAX_AUDIO + 1) if audio is not None else None
+    return await asyncio.to_thread(keep, uid, data, sound)  # the database and the file in a thread
+
+
+def keep(uid, data, sound):
+    """One report, checked, kept once, with its sound (or the saved mistake's clip)."""
     try:
         d = json.loads(data)
         word, reason = int(d["word"]), str(d["reason"])
-    except (ValueError, KeyError, TypeError):
+        mistake = int(d["mistake"]) if d.get("mistake") else None
+    except (ValueError, KeyError, TypeError, OverflowError):
+        raise HTTPException(422, "data: word and reason")
+    if not isinstance(d, dict) or not 0 <= word < 1_000_000 or (mistake is not None and not 0 < mistake < 1 << 62):
         raise HTTPException(422, "data: word and reason")
     if reason not in REASONS:
         raise HTTPException(422, f"reason: one of {', '.join(REASONS)}")
     session = str(d["session"])[:80] if d.get("session") else None
-    mistake = int(d["mistake"]) if d.get("mistake") else None
     if not session and not mistake:
         raise HTTPException(422, "session or mistake")
-    sound = await audio.read(MAX_AUDIO + 1) if audio is not None else None
+    details = d.get("details") or {}
+    if not isinstance(details, (dict, list)) or len(json.dumps(details)) > MAX_DETAILS:
+        raise HTTPException(422, "details: too big")
+    conf = d.get("conf") if isinstance(d.get("conf"), int) and 0 <= d.get("conf") <= 100 else None
     if sound is not None and len(sound) > MAX_AUDIO:
         raise HTTPException(413, "too long")
+    if sound:
+        try:
+            wav_pcm(sound)  # a 16 kHz mono 16-bit WAV, as the app makes them: never anything else to keep
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+    limits.need_room(folder())
     with accounts.pool.connection() as conn:
         if mistake:  # a saved mistake: its clip (the reader's own)
             if not conn.execute("select 1 from mistakes where id = %s and uid = %s", (mistake, uid)).fetchone():
                 raise HTTPException(404, "no such mistake")
+        if conn.execute("select count(*) from reports where uid = %s and at > now() - interval '1 day'",
+                        (uid,)).fetchone()[0] >= PER_DAY:
+            raise HTTPException(429, "enough reports for today")
         rid = conn.execute(
             """insert into reports (uid, riwayah, word, verdict, kind, expected, heard, conf, details, reason, note, session,
                mistake) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                on conflict (uid, coalesce(session, ''), coalesce(mistake, 0)) do nothing returning id""",
             (uid, str(d.get("riwayah") or "warsh")[:20], word, _s(d.get("verdict")), _s(d.get("kind")),
-             _s(d.get("expected")), _s(d.get("heard")), d.get("conf") if isinstance(d.get("conf"), int) else None,
-             Jsonb(d.get("details") or {}), reason, _s(d.get("note"), 1000), session, mistake)).fetchone()
+             _s(d.get("expected")), _s(d.get("heard")), conf, Jsonb(details), reason, _s(d.get("note"), 1000), session,
+             mistake)).fetchone()
         if rid is None:
             return {"reported": True, "again": True}  # this word was reported already
         rid = rid[0]

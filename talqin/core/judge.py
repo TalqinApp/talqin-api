@@ -9,7 +9,10 @@ the judge's own (docs/protocol.md):
   {"type": "following", "why": ...}               this recitation is not judged (or no longer): the reader goes on
                                                   following; why: "busy" (a long line), "full" (no place: RunPod later),
                                                   "down" (the judge stopped answering), "limit" (the plan's words or
-                                                  hours are used up; "resets": when), "plan", "sign-in"
+                                                  hours are used up; "resets": when), "plan", "sign-in", "elsewhere"
+                                                  (the same account began a checking recitation elsewhere: one at a
+                                                  time per account, the newest)
+What a recitation uses is kept for the plan as it goes (every FLUSH_S seconds) and at its end.
 
 Settings: TALQIN_LINE (line:8200; none: no checking here), TALQIN_CHECK_APP (1.3.0: older apps never check here).
 websockets (the judge's client) comes with uvicorn[standard].
@@ -29,8 +32,10 @@ CHECK_APP = os.environ.get("TALQIN_CHECK_APP", "1.3.0")
 STAFF = os.environ.get("TALQIN_STAFF_TOKEN", "")
 RANK = {"pro": 0, "medium": 0, "basic": 1, "trial": 2}
 KEEP_S = 150  # audio kept while waiting in line, at most (the trial waits up to 2 minutes)
+KEEP_ITEMS = 6000  # ...and messages (an app sends about 10 a second: a client sending tiny ones is cut off there)
 SR = 16000
 STATUS_S = 5  # the line's status, asked again at most this often
+FLUSH_S = 10  # what a recitation used is kept for the plan this often
 
 
 def log(**k):
@@ -94,7 +99,7 @@ async def may_check(start):
     """Who asks to check, and may they: a Who, or why not: "app" (an app from before checking here: answered as
     before, "mistakes-unavailable"), or one of following's whys ("sign-in", "plan", "limit")."""
     t = start.get("test")
-    if isinstance(t, dict) and STAFF and hmac.compare_digest(str(t.get("key", "")), STAFF):
+    if isinstance(t, dict) and STAFF and hmac.compare_digest(str(t.get("key", "")).encode(), STAFF.encode()):
         # a test reader (real_path_test/users.py on the server): the staff's key, any plan
         from .plans import FEATURES
         plan = str(t.get("plan", "pro"))
@@ -143,6 +148,7 @@ class Relay:
         self.kept, self.kept_s = [], 0.0  # what came while waiting for a place
         self.judge = None
         self.sent_s, self.words, self.waited, self.result = 0.0, 0, 0.0, "left"
+        self.kept_words, self.kept_sent_s, self.kept_at = 0, 0.0, time.monotonic()  # what was kept for the plan
         self.clips = None
         if "voice_history" in who.features:  # Pro: the marked words' clips are kept
             from .mistakes import Clips
@@ -156,7 +162,7 @@ class Relay:
             return
         s = seconds(frame, self.int16)
         if self.judge is None:
-            if self.kept_s + s <= KEEP_S:
+            if self.kept_s + s <= KEEP_S and len(self.kept) < KEEP_ITEMS:
                 self.kept.append(frame)
                 self.kept_s += s
             return
@@ -167,7 +173,8 @@ class Relay:
             return
         text = json.dumps(msg)
         if self.judge is None:
-            self.kept.append(text)
+            if len(self.kept) < KEEP_ITEMS:
+                self.kept.append(text)
         else:
             await self.to_judge(text, 0)
 
@@ -193,7 +200,7 @@ class Relay:
 
     async def run(self):
         t0 = time.monotonic()
-        line = judge = None
+        line = judge = watch = None
         try:
             host, port = LINE.rsplit(":", 1)
             try:
@@ -212,11 +219,13 @@ class Relay:
                 elif m["type"] == "go":
                     url = m["url"]
                     break
-                else:  # full, busy
+                else:  # full, busy; replaced: the same account asked for a place elsewhere
                     self.waited = time.monotonic() - t0
-                    await self.over(m["type"] if m["type"] in ("full", "busy") else "busy")
+                    why = {"full": "full", "replaced": "elsewhere"}.get(m["type"], "busy")
+                    await self.over(why)
                     return
             self.waited = time.monotonic() - t0
+            watch = asyncio.ensure_future(self.watch_line(lr))  # the line may take the place back
             try:
                 judge = await connect(f"{url}/v1/riwayat/{self.rid}/recite", open_timeout=8, compression=None,
                                       proxy=None, max_size=4 << 20, user_agent_header="talqin-core")
@@ -249,6 +258,8 @@ class Relay:
                     if self.who.left_words is not None and self.words >= self.who.left_words:
                         await self.over("limit")
                         return
+                    if time.monotonic() - self.kept_at >= FLUSH_S:
+                        await self.flush()
                 elif kind == "done":
                     return
             await self.over("down")  # the judge went away before "done"
@@ -260,8 +271,33 @@ class Relay:
         finally:
             self.on = False
             self.judge = None
+            if watch is not None:
+                watch.cancel()
             # to the end even when this is cancelled meanwhile (the app went away just after "following")
             await asyncio.shield(self.wrap_up(judge, line))
+
+    async def watch_line(self, lr):
+        """After the place is given, the line says "replaced" when the same account asked for one elsewhere: this
+        recitation is no longer judged (the newest is)."""
+        try:
+            raw = await lr.readline()
+            if raw and json.loads(raw).get("type") == "replaced":
+                await self.over("elsewhere")
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    async def flush(self):
+        """What the recitation used since the last time, kept for the plan (marked kept before the write: a
+        recitation cancelled meanwhile never counts it twice)."""
+        words, s = self.words - self.kept_words, self.sent_s - self.kept_sent_s
+        self.kept_words, self.kept_sent_s, self.kept_at = self.words, self.sent_s, time.monotonic()
+        if self.who.spent and (words or s):
+            try:
+                await asyncio.to_thread(self.who.spent, words, s)
+            except asyncio.CancelledError:
+                raise
+            except Exception as ex:
+                log(error=f"spent: {ex!r}"[:200])
 
     async def wrap_up(self, judge, line):
         """The judge and the place let go, what the recitation used kept for the plan, and a log line."""
@@ -271,11 +307,7 @@ class Relay:
                     await close(c)
                 except Exception:
                     pass
-        if self.who.spent and (self.words or self.sent_s):
-            try:
-                await asyncio.to_thread(self.who.spent, self.words, self.sent_s)
-            except Exception as ex:
-                log(error=f"spent: {ex!r}"[:200])
+        await self.flush()
         log(who=self.who.who, plan=self.who.plan, result=self.result, waited=round(self.waited, 1),
             seconds=round(self.sent_s, 1), words=self.words)
 

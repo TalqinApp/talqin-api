@@ -3,7 +3,9 @@ sound, or a saved mistake with its clip; once per word; the team's list, sound a
 
 Run:  TALQIN_TEST_DATABASE=postgresql://talqin:test@127.0.0.1:55432/talqin python -m pytest talqin/core/test_reports.py
 """
+import io
 import json
+import wave
 
 import pytest
 from fastapi import FastAPI
@@ -39,7 +41,21 @@ def plan(uid, name):
                         now() + interval '29 days', 'staff')""", (uid, name))
 
 
-def send(client, uid, audio=b"RIFF....WAVEfmt ", **data):
+def wav(seconds=0.3):
+    """A word's sound as the app sends it: 16 kHz mono 16-bit WAV."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\0\0" * int(seconds * 16000))
+    return buf.getvalue()
+
+
+WORD = wav()
+
+
+def send(client, uid, audio=WORD, **data):
     data = {"word": 64875, "verdict": "letter", "kind": "letter", "expected": "a", "heard": "b", "conf": 61,
             "details": {"ways": [{"got": "a", "when": "..."}], "app": "1.3.0"}, "reason": "heard_wrong", **data}
     files = {"audio": ("word.wav", audio, "audio/wav")} if audio else None

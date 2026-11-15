@@ -21,6 +21,7 @@ On the server:  python -m talqin.core.accounts report        readers, and recita
 """
 import json
 import os
+import re
 import sys
 import time
 
@@ -35,7 +36,10 @@ PROJECT = os.environ.get("FIREBASE_PROJECT", "talqin-signin")
 GOOGLE_KEYS = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
 KINDS = {"plans", "wird", "bookmarks"}
 MAX_SESSIONS = 1000  # in one request
+MAX_SESSION = 8192  # bytes of one recitation's JSON (the biggest kept: 648)
+MAX_KEPT = 200_000  # recitations kept for one reader
 MAX_DOC = 2_000_000  # bytes of a document's JSON
+UID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")  # an account id (Firebase's: 28 letters and digits); it names folders
 
 SCHEMA = """
 create table if not exists readers (
@@ -118,7 +122,7 @@ def claims_of(token):
                             options={"require": ["exp", "iat", "sub"]})
     except Exception as e:  # expired, wrong project, not signed by Google, not a token at all
         raise ValueError(str(e)) from e
-    if not claims["sub"] or claims.get("auth_time", 0) > time.time() + 60:
+    if not isinstance(claims["sub"], str) or not UID.match(claims["sub"]) or claims.get("auth_time", 0) > time.time() + 60:
         raise ValueError("no account in the token")
     return claims
 
@@ -194,8 +198,12 @@ def add_sessions(body: Sessions, uid: str = Depends(needs("statistics"))):
         sid = s.get("id")
         if not isinstance(sid, str) or not 0 < len(sid) <= 64:
             raise HTTPException(422, "a recitation without its id")
+        if len(json.dumps(s)) > MAX_SESSION:
+            raise HTTPException(422, "a recitation too big")
         rows.append((uid, sid, Jsonb(s)))
     with pool.connection() as conn, conn.cursor() as cur:
+        if cur.execute("select count(*) from sessions where uid = %s", (uid,)).fetchone()[0] + len(rows) > MAX_KEPT:
+            raise HTTPException(413, "too many recitations kept")
         cur.executemany("insert into sessions (uid, id, data) values (%s, %s, %s) on conflict (uid, id) do nothing", rows)
     return {"saved": len(rows)}
 

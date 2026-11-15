@@ -20,4 +20,4 @@ ENV STREAM_MODEL_DIR=/app/models/talqin_stream_v1_0 \
     PYTHONUNBUFFERED=1 \
     WORKERS=4
 EXPOSE 8000
-CMD ["sh", "-c", "exec uvicorn talqin.core.app:app --host 0.0.0.0 --port 8000 --workers \"$WORKERS\" --proxy-headers --forwarded-allow-ips '*'"]
+CMD ["sh", "-c", "exec uvicorn talqin.core.app:app --host 0.0.0.0 --port 8000 --workers \"$WORKERS\" --proxy-headers --forwarded-allow-ips '*' --ws-max-size 1048576"]

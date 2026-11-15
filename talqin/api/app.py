@@ -1,7 +1,10 @@
 """The web server of the Talqin API (routes.py). The app (talqin-mobile, also web.talqin.app) runs apart.
 
 Run:  ./run.sh   (README.md); the API's own page at /docs, the WebSocket messages in docs/protocol.md.
+Settings: JUDGE_ALLOW (the judge for core: the only addresses it answers, like 10.0.0.1,10.0.0.2,127.0.0.1; none:
+everyone).
 """
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -11,10 +14,12 @@ from fastapi.middleware.gzip import GZipMiddleware
 from .. import config
 from ..riwayat import served
 from ..session import Engine
+from ..web import OnlyFrom
 from . import guard
 from .routes import answers, engines, packed, router
 
 FILES = ("/v1/files/", "/api/stream/")  # the streaming model's files: never compressed, cached for good
+ALLOW = {a.strip() for a in os.environ.get("JUDGE_ALLOW", "").split(",") if a.strip()}
 
 
 @asynccontextmanager
@@ -60,6 +65,8 @@ def create_app():
         return response
 
     app.include_router(router)
+    if ALLOW:
+        app.add_middleware(OnlyFrom, allow=ALLOW)
     return app
 
 

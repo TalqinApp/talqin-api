@@ -83,7 +83,7 @@ same verdicts. Without it, float32 as before (older apps). Each `start` sets the
 | `{"type": "done"}` | After `stop`, once the last phrase is out |
 | `{"type": "error", "message": "..."}` | Something went wrong in the server; the recitation goes on. `mistakes-unavailable`: `check: true` on a server without the judging model (`mistakes: false` in `GET /v1/riwayat/{id}`) |
 | `{"type": "queue", "position": n, "wait_s": s}` | Production server, `check: true`: waiting for a place at the judge (told again when the position changes). What the reader recites meanwhile is kept (up to 2 minutes) and judged once there is a place; `started` comes then |
-| `{"type": "following", "why": "..."}` | Production server: this recitation is not judged, or no longer; the client goes on following (on the device, or with a new `start` with `check: false`). `why`: `busy` (the line is long), `full` (no place now), `down` (the judge stopped answering), `limit` (the plan's words or hours are used up; `resets`: when they come back), `plan` (the reader's plan has no checking), `sign-in` |
+| `{"type": "following", "why": "..."}` | Production server: this recitation is not judged, or no longer; the client goes on following (on the device, or with a new `start` with `check: false`). `why`: `busy` (the line is long), `full` (no place now), `down` (the judge stopped answering), `limit` (the plan's words or hours are used up; `resets`: when they come back), `plan` (the reader's plan has no checking), `sign-in`, `elsewhere` (the same account began a checking recitation elsewhere: one at a time per account, the newest) |
 
 Following only (`check: false`), the words of a piece all have `v: ok`.
 

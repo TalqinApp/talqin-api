@@ -25,11 +25,13 @@ async def serve(**kw):
 
 
 class Reader:
-    """A worker asking for a place for one reader."""
+    """A worker asking for a place for one reader (each a reader of their own, unless who says)."""
+    n = 0
 
-    async def ask(self, port, rank):
+    async def ask(self, port, rank, who=None):
+        Reader.n += 1
         self.r, self.w = await asyncio.open_connection("127.0.0.1", port)
-        self.w.write((json.dumps({"want": "place", "rank": rank, "who": f"r{rank}", "plan": "x"}) + "\n").encode())
+        self.w.write((json.dumps({"want": "place", "rank": rank, "who": who or f"r{Reader.n}", "plan": "x"}) + "\n").encode())
         await self.w.drain()
         return self
 

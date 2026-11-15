@@ -11,11 +11,12 @@ On the server:  python -m talqin.core.devices report
 """
 import re
 import sys
+import time
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import accounts
+from . import accounts, limits
 from .recordings import staff
 
 SCHEMA = """
@@ -40,8 +41,23 @@ accounts.more_schema.append(SCHEMA)
 ID = re.compile(r"^[0-9a-f]{32}$")
 PLATFORMS = {"android", "ios", "web"}
 EARS = {"ready", "slow", "error", "off", "loading", "starting"}
+NEW_PER_HOUR_ADDRESS = 20  # new devices one internet address may add in an hour (each API worker): not made up ones
+_new = {}  # an address -> when it added new devices this hour
 
 router = APIRouter(prefix="/v1")
+
+
+def _too_many_new(address):
+    now = time.monotonic()
+    if len(_new) > 10_000:
+        for a in [a for a, ts in _new.items() if not ts or now - ts[-1] >= 3600]:
+            del _new[a]
+    times = [t for t in _new.get(address, ()) if now - t < 3600]
+    if len(times) >= NEW_PER_HOUR_ADDRESS:
+        _new[address] = times
+        return True
+    _new[address] = [*times, now]
+    return False
 
 
 class Device(BaseModel):
@@ -57,7 +73,7 @@ class Device(BaseModel):
 
 
 @router.put("/devices/{did}")
-def put_device(did: str, body: Device, authorization: str = Header(default="")):
+def put_device(did: str, body: Device, request: Request, authorization: str = Header(default="")):
     if accounts.pool is None:
         raise HTTPException(503, "devices are not kept on this server")
     if not ID.match(did) or body.platform not in PLATFORMS or (body.ear and body.ear not in EARS):
@@ -66,6 +82,9 @@ def put_device(did: str, body: Device, authorization: str = Header(default="")):
     if authorization.startswith("Bearer "):
         uid = accounts.reader(authorization)  # signed in: their device (401 for a token that is not valid)
     with accounts.pool.connection() as conn:
+        if (not conn.execute("select 1 from devices where id = %s", (did,)).fetchone()
+                and _too_many_new(limits.address(request.headers, request.client))):
+            raise HTTPException(429, "too many new devices from here")
         conn.execute("""insert into devices (id, uid, platform, model, os, app, ear, speed, on_device, on_server,
                                              seconds)
                         values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)

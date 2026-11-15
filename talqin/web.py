@@ -31,6 +31,26 @@ def send_packed(request, answer):
     return Response(body, media_type="application/json", headers=headers)
 
 
+class OnlyFrom:
+    """Only these addresses are answered (the judge: core through the tunnel, and its own computer): anyone else who
+    can reach its address (the home network) gets 403, or a WebSocket closed before it opens."""
+
+    def __init__(self, app, allow):
+        self.app, self.allow = app, set(allow)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket") or (scope.get("client") or ("",))[0] in self.allow:
+            return await self.app(scope, receive, send)
+        if scope["type"] == "websocket":
+            await receive()  # its websocket.connect
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        body = b'{"detail":"not here"}'
+        await send({"type": "http.response.start", "status": 403,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+
 def allowed(socket):
     """May this WebSocket recite here? Browsers do not apply CORS to WebSockets but say which page opened them: a page
     at the API's own address (behind the same proxy), or one in TALQIN_ORIGINS. A client that is no web page (an app,

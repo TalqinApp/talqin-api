@@ -6,7 +6,10 @@ and calls the webhook; the plan starts. A payment buys 30 days:
   upgrade   a higher plan: from now; the unused days of the lower one (by its price) come off the price (at least
             CHARGILY_MIN), and it ends now
   later     a lower plan: after the higher one ends
-A webhook received twice does nothing more (the checkout's id).
+A webhook received twice does nothing more (the checkout's id). A checkout's quote holds when it is paid within 2 hours
+and the reader's paid plans have not changed since (another payment, say); else, when it paid less than the plan costs
+now, what was paid buys days of the plan at its full price (two upgrades paid at the upgrade price: the second one
+gives days for what it paid, not another month).
 
   GET  /v1/billing/quotes     what each plan costs the reader now, and what it gives: [{plan, price, kind, starts, ends,
                               credit}]
@@ -18,6 +21,7 @@ Settings: CHARGILY_MODE (off: no payment yet; test; live), CHARGILY_SECRET_KEY, 
 https://pay.chargily.net/test/api/v2 or https://pay.chargily.net/api/v2; a fake one in tests), BILLING_BACK (where the
 reader comes back: https://talqin.app/plans), BILLING_WEBHOOK (https://core.talqin.app/v1/billing/chargily).
 """
+import asyncio
 import hashlib
 import hmac
 import json
@@ -25,6 +29,7 @@ import os
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
@@ -39,9 +44,22 @@ API = os.environ.get("CHARGILY_API") or ("https://pay.chargily.net/api/v2" if MO
                                          else "https://pay.chargily.net/test/api/v2")
 BACK = os.environ.get("BILLING_BACK", "https://talqin.app/plans")
 WEBHOOK = os.environ.get("BILLING_WEBHOOK", "https://core.talqin.app/v1/billing/chargily")
-BACKS = ("https://talqin.app", "https://web.talqin.app", "talqin://")  # where a reader may be sent back
+BACK_HOSTS = ("talqin.app", "web.talqin.app")  # where a reader may be sent back (https), or the app (talqin://)
 MONTH = 30  # days a payment buys
 MIN_CHARGE = int(os.environ.get("CHARGILY_MIN", "50"))  # the smallest payment taken, in dinars
+FRESH = timedelta(hours=2)  # a checkout's quote holds this long (when nothing changed meanwhile)
+PER_HOUR = 10  # checkouts a reader may ask for in an hour
+
+
+def back_ok(url):
+    """Is this a page of ours to come back to after paying (never another site's, whatever it starts with)?"""
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return False
+    if u.scheme == "talqin":
+        return True
+    return u.scheme == "https" and u.netloc.lower() in BACK_HOSTS
 
 router = APIRouter()
 
@@ -68,6 +86,13 @@ def paid_plans(conn, uid, at):
     """The reader's paid plans running or to come: [(id, plan, starts, ends)]."""
     return conn.execute("""select id, plan, starts, least(ended, ends) from plan_grants where uid = %s
                            and source = 'chargily' and %s < least(ended, ends) order by starts""", (uid, at)).fetchall()
+
+
+def basis(conn, uid):
+    """The reader's paid plans as they are (each one's id and end), in short: a quote holds while it stays the same."""
+    rows = conn.execute("""select id, extract(epoch from least(ended, ends))::bigint from plan_grants where uid = %s
+                           and source = 'chargily' order by id""", (uid,)).fetchall()
+    return hashlib.sha256(",".join(f"{i}:{e}" for i, e in rows).encode()).hexdigest()[:32]
 
 
 def quote(conn, uid, plan, at=None):
@@ -114,17 +139,23 @@ def checkout(body: Checkout, uid: str = Depends(accounts.reader)):
         raise HTTPException(503, "payment opens soon")
     if body.plan not in PAID or body.plan not in PRICES:
         raise HTTPException(422, "no such plan")
-    back = body.back if body.back.startswith(BACKS) else BACK
+    back = body.back if back_ok(body.back) else BACK
     with accounts.pool.connection() as conn:
+        if conn.execute("select count(*) from checkouts where uid = %s and created > now() - interval '1 hour'",
+                        (uid,)).fetchone()[0] >= PER_HOUR:
+            raise HTTPException(429, "too many checkouts this hour")
         q = quote(conn, uid, body.plan)
+        held = basis(conn, uid)
     c = chargily("/checkouts", {
         "amount": q["price"], "currency": "dzd", "locale": body.locale if body.locale in ("ar", "en", "fr") else "ar",
         "success_url": back, "failure_url": back, "webhook_endpoint": WEBHOOK,
         "description": f"Talqin {body.plan} ({q['kind']}, {MONTH} days)",
         "metadata": {"uid": uid, "plan": body.plan, "kind": q["kind"]}})
+    if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not isinstance(c.get("checkout_url"), str):
+        raise HTTPException(502, "chargily: no checkout")
     with accounts.pool.connection() as conn:
-        conn.execute("""insert into checkouts (id, uid, plan, amount, kind) values (%s, %s, %s, %s, %s)
-                        on conflict (id) do nothing""", (c["id"], uid, body.plan, q["price"], q["kind"]))
+        conn.execute("""insert into checkouts (id, uid, plan, amount, kind, basis) values (%s, %s, %s, %s, %s, %s)
+                        on conflict (id) do nothing""", (c["id"], uid, body.plan, q["price"], q["kind"], held))
     return {"url": c["checkout_url"], "price": q["price"], "kind": q["kind"]}
 
 
@@ -138,6 +169,8 @@ create table if not exists checkouts (
   created timestamptz not null default now(),
   updated timestamptz not null default now());
 alter table checkouts add column if not exists kind text;
+alter table checkouts add column if not exists basis text;
+create index if not exists checkouts_uid on checkouts (uid, created);
 """
 accounts.more_schema.append(SCHEMA)
 # checkouts: each one asked for, and what Chargily said of it (paid, failed, canceled); a paid one is a plan_grants
@@ -149,13 +182,25 @@ def signed(body: bytes, signature: str):
     return bool(signature) and hmac.compare_digest(want, signature)
 
 
-def credit(conn, uid, plan, ref, amount, at=None):
-    """[plan] paid (checkout [ref]): 30 days as the quote says now (new, extend, upgrade: the lower plans end now,
-    later). Nothing when [ref] was credited already."""
+def credit(conn, uid, plan, ref, amount, at=None, held=None, asked=None):
+    """[plan] paid (checkout [ref], [amount] dinars; held: the reader's paid plans when it was asked for, at [asked]):
+    30 days as the quote says now (new, extend, upgrade: the lower plans end now, later), when the checkout's quote
+    still holds or [amount] pays the price now; else days for what was paid, at the plan's full price. Nothing when
+    [ref] was credited already. One reader's payments one at a time (a lock until the commit)."""
     at = at or now()
+    conn.execute("select pg_advisory_xact_lock(hashtext(%s))", (f"billing:{uid}",))
     if conn.execute("select 1 from plan_grants where ref = %s", (ref,)).fetchone():
         return False
     q = quote(conn, uid, plan, at)
+    holds = held is not None and held == basis(conn, uid) and asked is not None and at - asked <= FRESH
+    if not holds and amount < q["price"]:
+        days = MONTH * amount / PRICES[plan]  # the plans before go on as they were
+        starts = at if q["kind"] in ("new", "upgrade") else datetime.fromisoformat(q["starts"])
+        conn.execute("""insert into plan_grants (uid, plan, starts, ends, source, ref, amount, note)
+                        values (%s, %s, %s, %s, 'chargily', %s, %s, %s)""",
+                     (uid, plan, starts, starts + timedelta(days=days), ref, amount,
+                      f"{q['kind']}: paid {amount} DA of {q['price']} (plans changed since the checkout), {days:.1f} days"))
+        return True
     if q["kind"] == "upgrade":
         conn.execute("""update plan_grants set ended = %s where uid = %s and source = 'chargily' and %s < least(ended, ends)
                         and plan = any(%s)""", (at, uid, at, [p for p in PAID if ORDER[p] < ORDER[plan]]))
@@ -170,27 +215,38 @@ def credit(conn, uid, plan, ref, amount, at=None):
 @router.post("/v1/billing/chargily")
 async def webhook(request: Request, signature: str = Header(default="")):
     body = await request.body()
+    return await asyncio.to_thread(event_in, body, signature)  # the database in a thread: the recitations go on
+
+
+def event_in(body, signature):
+    """Chargily's event: checked by its signature, then the checkout's state, and the plan when it is paid."""
     if not KEY:
         raise HTTPException(503, "no payment here")
     if not signature:
         raise HTTPException(400, "no signature")
     if not signed(body, signature):
         raise HTTPException(403, "not Chargily's signature")
-    event = json.loads(body)
-    kind, c = event.get("type", ""), event.get("data") or {}
-    ref = str(c.get("id", ""))
+    try:
+        event = json.loads(body)
+        kind, c = event.get("type", ""), event.get("data") or {}
+        ref, paid = str(c.get("id", "")), int(c.get("amount") or 0)
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(422, "not a checkout event")
     with accounts.pool.connection() as conn:
-        row = conn.execute("select uid, plan, amount from checkouts where id = %s", (ref,)).fetchone()
+        # the checkout held until the commit: the same event sent twice at once is credited once
+        row = conn.execute("select uid, plan, amount, basis, created from checkouts where id = %s for update",
+                           (ref,)).fetchone()
         if row is None:
             return {"ok": True, "known": False}  # not one of ours
-        uid, plan, amount = row
+        uid, plan, amount, held, asked = row
         state = {"checkout.paid": "paid", "checkout.failed": "failed", "checkout.canceled": "canceled"}.get(kind)
-        if state:
-            conn.execute("update checkouts set status = %s, updated = now() where id = %s", (state, ref))
+        if state == "paid" and paid < amount:
+            raise HTTPException(422, "paid less than the plan's price")
+        if state:  # a paid one stays paid, whatever comes after
+            conn.execute("update checkouts set status = %s, updated = now() where id = %s and status <> 'paid'",
+                         (state, ref))
         if state == "paid":
-            if int(c.get("amount", 0)) < amount:
-                raise HTTPException(422, "paid less than the plan's price")
-            credit(conn, uid, plan, ref, amount)
+            credit(conn, uid, plan, ref, amount, held=held, asked=asked)
     return {"ok": True}
 
 

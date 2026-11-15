@@ -120,9 +120,9 @@ def setup(monkeypatch):
         b.run(b.stop())
 
 
-def start(plan="pro", **test):
+def start(plan="pro", who="t1", **test):
     return {"type": "start", "source": "mic", "word": 10, "check": True, "tracker": "device", "audio": "int16",
-            "app": "1.3.0", "test": {"key": KEY, "who": "t1", "plan": plan, **test}}
+            "app": "1.3.0", "test": {"key": KEY, "who": who, "plan": plan, **test}}
 
 
 def until(ws, kind):
@@ -159,7 +159,7 @@ def test_waiting_in_line_keeps_what_was_said(setup):
         a.send_text(json.dumps(start("pro")))
         assert a.receive_json()["type"] == "started"
         with client.websocket_connect("/v1/riwayat/warsh/recite") as t:
-            t.send_text(json.dumps(start("trial")))
+            t.send_text(json.dumps(start("trial", who="t2")))
             q = t.receive_json()
             assert q["type"] == "queue" and q["position"] == 1
             for _ in range(25):
@@ -182,7 +182,7 @@ def test_full_when_no_place_comes(setup):
         a.send_text(json.dumps(start("pro")))
         assert a.receive_json()["type"] == "started"
         with client.websocket_connect("/v1/riwayat/warsh/recite") as p:
-            p.send_text(json.dumps(start("medium")))
+            p.send_text(json.dumps(start("medium", who="t2")))
             assert until(p, "following")[-1] == {"type": "following", "why": "full"}
 
 

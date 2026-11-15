@@ -25,7 +25,9 @@ meta: {"riwayah", "mode", "app", "tracking", "at", "device" (the install's id), 
 
 The cutting runs apart from the API, one recording at a time:   python -m talqin.core.recordings work
                                                                  python -m talqin.core.recordings report | retry
-Settings: RECORDINGS_DIR (where the audio is kept), TALQIN_STAFF_TOKEN (the dashboard's key: long and random).
+Settings: RECORDINGS_DIR (where the audio is kept), TALQIN_STAFF_TOKEN (the dashboard's key: long and random),
+READER_PER_HOUR (60 recordings a reader sends in an hour), GUEST_SECONDS_HOUR (7200: the audio all guests send in an
+hour), MIN_FREE_GB (limits.py: no new recording below it).
 """
 import hmac
 import io
@@ -49,7 +51,7 @@ from pydantic import BaseModel
 from .. import config
 from ..riwayat import served
 from ..stream import StreamModel
-from . import accounts
+from . import accounts, limits
 from .hearing import recognizer
 from .tracker import FLOOR_GAP_DB, FRAME, KEEP_DB, LEVELS_S, LOUD_DB, PAUSE_S, RANGE_DB, SR
 
@@ -66,8 +68,11 @@ DELAY = 0.2  # the model writes a sound about this long after it starts (the fir
              # median 0.14 to 0.26 s on 282 ayahs of two reciters)
 LEAD_S = 0.5  # audio heard before a piece: the model writes a stray sound where its audio starts
 DEVICE = re.compile(r"^[0-9a-f]{32}$")  # the app's random id for the install (devices.py)
-GUEST_PER_HOUR = 30  # recordings a guest's install may send in an hour (a reader's: no limit, they are known)
-GUEST_PER_HOUR_ADDRESS = 90  # ...and from one internet address, whatever installs it claims
+GUEST_PER_HOUR = 30  # recordings a guest's install may send in an hour
+GUEST_PER_HOUR_ADDRESS = 40  # ...and from one internet address, whatever installs it claims (in each API worker)
+GUEST_SECONDS_HOUR = int(os.environ.get("GUEST_SECONDS_HOUR", "7200"))  # all guests together: audio an hour
+READER_PER_HOUR = int(os.environ.get("READER_PER_HOUR", "60"))  # a signed-in reader's (the busiest real hour: 19)
+# beyond these: 429, and the app sends it again later; with the disk nearly full (limits.py): 503, the same
 
 SCHEMA = """
 create table if not exists recordings (
@@ -85,6 +90,8 @@ alter table recordings add column if not exists device text;  -- the install it 
 alter table recordings add column if not exists guest boolean not null default false;  -- sent with no account
 create index if not exists recordings_device on recordings (device);
 alter table recordings add column if not exists publish boolean not null default false;  -- agreed to an open dataset
+create index if not exists recordings_guest on recordings (created) where guest;
+create index if not exists recordings_uid_created on recordings (uid, created);
 """
 accounts.more_schema.append(SCHEMA)
 
@@ -162,16 +169,20 @@ def check_meta(meta, seconds):
             bad("a piece's words are not word numbers")
 
 
-def _keep(rid, meta, audio, uid, device):
-    """One recitation, kept to be cut (by a reader [uid], or a guest's install [device] when uid is None)."""
+def _keep(rid, meta, audio, uid, device, check=None):
+    """One recitation, kept to be cut (by a reader [uid], or a guest's install [device] when uid is None). check(conn):
+    the sender's limits, for a recording not kept yet (raises 429)."""
     if not ID.match(rid):
         raise HTTPException(422, "not a recording id")
     with accounts.pool.connection() as conn:
         row = conn.execute("select uid, device, guest from recordings where id = %s", (rid,)).fetchone()
+        if row is None and check is not None:
+            check(conn)
     if row is not None:  # sent before (the answer was lost): kept once, for whoever sent it
         if (row[0] != uid) if uid else (not row[2] or row[1] != device):
             raise HTTPException(409, "the id is taken")
         return {"kept": True}
+    limits.need_room(DIR)
     data = audio.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(413, f"at most {MAX_SECONDS // 60} minutes a part")
@@ -201,20 +212,27 @@ def _keep(rid, meta, audio, uid, device):
 
 @router.put("/me/recordings/{rid}")
 def put_recording(rid: str, meta: str = Form(...), audio: UploadFile = File(...), uid: str = Depends(accounts.reader)):
-    return _keep(rid, meta, audio, uid, None)
+    def check(conn):
+        n = conn.execute("select count(*) from recordings where uid = %s and created > now() - interval '1 hour'",
+                         (uid,)).fetchone()[0]
+        if n >= READER_PER_HOUR:
+            raise HTTPException(429, "too many recordings this hour")
+
+    return _keep(rid, meta, audio, uid, None, check)
 
 
 _recent = {}  # an internet address -> when its guest recordings came this hour (each API process its own)
 
 
 def _address(request):
-    """The guest's internet address: nginx's X-Real-IP (nginx writes it over the client's own; core listens only to
-    nginx). Not X-Forwarded-For's first address, which the client can write."""
-    return request.headers.get("x-real-ip") or (request.client.host if request.client else "")
+    return limits.address(request.headers, request.client)
 
 
 def _from_too_often(address):
     now = time.monotonic()
+    if len(_recent) > 10_000:  # let go of the addresses not seen this hour
+        for a in [a for a, ts in _recent.items() if not ts or now - ts[-1] >= 3600]:
+            del _recent[a]
     times = [t for t in _recent.get(address, ()) if now - t < 3600]
     if len(times) >= GUEST_PER_HOUR_ADDRESS:
         _recent[address] = times
@@ -229,12 +247,16 @@ def put_guest_recording(device: str, rid: str, request: Request, meta: str = For
         raise HTTPException(503, "recordings are not kept on this server")
     if not DEVICE.match(device):
         raise HTTPException(422, "not a device id")
-    with accounts.pool.connection() as conn:
+
+    def check(conn):
         recent = conn.execute("select count(*) from recordings where device = %s and created > now() - interval '1 hour'",
                               (device,)).fetchone()[0]
-    if recent >= GUEST_PER_HOUR or _from_too_often(_address(request)):
-        raise HTTPException(429, "too many recordings this hour")
-    return _keep(rid, meta, audio, None, device)
+        everyone = conn.execute("""select coalesce(sum(seconds), 0) from recordings where guest
+                                   and created > now() - interval '1 hour'""").fetchone()[0]
+        if recent >= GUEST_PER_HOUR or everyone >= GUEST_SECONDS_HOUR or _from_too_often(_address(request)):
+            raise HTTPException(429, "too many recordings this hour")
+
+    return _keep(rid, meta, audio, None, device, check)
 
 
 @router.delete("/devices/{device}/recordings")
