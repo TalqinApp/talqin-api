@@ -70,6 +70,11 @@ create table if not exists docs (
   data jsonb not null,
   updated timestamptz not null default now(),
   primary key (uid, kind));
+-- deleted accounts: a sign-in from before the deletion no longer counts (its token stays valid up to an hour, and the
+-- app's last requests with it would make the reader again, an account no one can sign in to)
+create table if not exists readers_gone (
+  uid text primary key,
+  at timestamptz not null default now());
 """
 
 pool = None
@@ -137,20 +142,28 @@ def reader(authorization: str = Header(default="")):
         claims = claims_of(authorization[7:])
     except ValueError:
         raise HTTPException(401, "the sign-in is not valid (sign in again)")
-    uid = claims["sub"]
-    seen(uid, claims.get("email"), claims.get("name"))
-    return uid
+    try:
+        return seen(claims)
+    except ValueError:
+        raise HTTPException(401, "the sign-in is not valid (sign in again)")
 
 
-def seen(uid, email, name):
-    """The reader came: noted, and the dashboard told when they are new or their name or email changed."""
+def seen(claims):
+    """The reader came (a token's claims): noted, and the dashboard told when they are new or their name or email
+    changed. Their uid; ValueError when the account was deleted after this sign-in."""
+    uid, email, name = claims["sub"], claims.get("email"), claims.get("name")
     with pool.connection() as conn:
         if conn.execute("select email, name from readers where uid = %s", (uid,)).fetchone() == (email, name):
             conn.execute("update readers set seen = now() where uid = %s", (uid,))
         else:  # new, or a new name or email: the dashboard hears of it
+            gone = conn.execute("select extract(epoch from at)::float8 from readers_gone where uid = %s", (uid,)).fetchone()
+            signed_in = claims.get("auth_time")
+            if gone and (not isinstance(signed_in, (int, float)) or signed_in <= gone[0]):
+                raise ValueError("the account was deleted")
             conn.execute("""insert into readers (uid, email, name) values (%s, %s, %s) on conflict (uid) do update
                             set email = excluded.email, name = excluded.name, seen = now()""", (uid, email, name))
             log(conn, "reader", uid, {"email": email, "name": name})
+    return uid
 
 
 plan_has = None  # plans.py: f(uid, feature) -> bool
@@ -264,6 +277,7 @@ def delete_reader(uid, keep_recordings=False):
         for f in on_forget:
             f(conn, uid, keep_recordings)
         gone = conn.execute("delete from readers where uid = %s", (uid,)).rowcount
+        conn.execute("insert into readers_gone (uid) values (%s) on conflict (uid) do update set at = now()", (uid,))
         if gone:
             log(conn, "reader_gone", uid)
     return bool(gone)

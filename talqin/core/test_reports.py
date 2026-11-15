@@ -28,7 +28,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(mistakes, "DIR", tmp_path)
     accounts.open_db()
     with accounts.pool.connection() as conn:
-        conn.execute("truncate readers, plan_grants, trials, usage, quota, mistakes, reports cascade")
+        conn.execute("truncate readers, readers_gone, plan_grants, trials, usage, quota, mistakes, reports cascade")
     app = FastAPI()
     app.include_router(reports.router)
     yield TestClient(app)

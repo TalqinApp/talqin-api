@@ -39,7 +39,7 @@ def client(monkeypatch):
     monkeypatch.setattr(billing, "chargily", fake_chargily)
     accounts.open_db()
     with accounts.pool.connection() as conn:
-        conn.execute("truncate readers, plan_grants, trials, usage, quota, staff_log, checkouts cascade")
+        conn.execute("truncate readers, readers_gone, plan_grants, trials, usage, quota, staff_log, checkouts cascade")
     app = FastAPI()
     app.include_router(billing.router)
     app.include_router(plans.router)

@@ -22,7 +22,7 @@ def client(monkeypatch):
     monkeypatch.setattr(recordings, "STAFF_TOKEN", "staff-key")
     accounts.open_db()
     with accounts.pool.connection() as conn:
-        conn.execute("truncate readers, plan_grants, trials, usage, quota, staff_log cascade")
+        conn.execute("truncate readers, readers_gone, plan_grants, trials, usage, quota, staff_log cascade")
         conn.execute("insert into readers (uid, email, name) values ('a', 'amina@example.com', 'Amina'), "
                      "('b', 'bilal@example.com', 'Bilal')")
     app = FastAPI()
@@ -89,3 +89,12 @@ def test_on_the_server(client, capsys):
     staff._cli(["show", "a"])
     out = capsys.readouterr().out
     assert '"unlimited": true' in out and '"by": "server"' in out
+
+
+def test_an_email_of_two_accounts_finds_the_one_seen_last(client):
+    # a Google account deleted and signed in again is a new uid with the same email
+    with accounts.pool.connection() as conn:
+        conn.execute("""insert into readers (uid, email, seen) values ('old', 'twice@example.com', now() - interval '1 hour'),
+                        ('new', 'Twice@example.com', now())""")
+        assert staff.find(conn, "twice@example.com") == "new"
+        assert staff.find(conn, "old") == "old"  # by its uid, still

@@ -244,10 +244,9 @@ def who_checks(start):
         return "plan"
     try:
         claims = accounts.claims_of(str(start.get("auth", "")))
-    except ValueError:
+        uid = accounts.seen(claims)
+    except ValueError:  # not a sign-in, or of a deleted account
         return "sign-in"
-    uid = claims["sub"]
-    accounts.seen(uid, claims.get("email"), claims.get("name"))
     with accounts.pool.connection() as conn:
         p = plan_of(conn, uid)
         if p.name == "free" and p.trial_free and start_trial(conn, uid, start.get("phone")):

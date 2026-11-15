@@ -21,10 +21,10 @@ URL = os.environ.get("TALQIN_TEST_DATABASE")
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)  # as Google's signing keys
 
 
-def token(uid, project=accounts.PROJECT, expires_in=3600, key=KEY):
+def token(uid, project=accounts.PROJECT, expires_in=3600, key=KEY, signed_in=None):
     now = int(time.time())
     return jwt.encode({"iss": f"https://securetoken.google.com/{project}", "aud": project, "sub": uid,
-                       "iat": now, "exp": now + expires_in, "auth_time": now}, key, algorithm="RS256",
+                       "iat": now, "exp": now + expires_in, "auth_time": signed_in or now}, key, algorithm="RS256",
                       headers={"kid": "test"})
 
 
@@ -40,7 +40,7 @@ def client(monkeypatch):
     monkeypatch.setattr(accounts, "DATABASE", URL)
     accounts.open_db()
     with accounts.pool.connection() as conn:
-        conn.execute("truncate readers cascade")
+        conn.execute("truncate readers, readers_gone cascade")
     app = FastAPI()
     app.include_router(accounts.router)
     yield TestClient(app)
@@ -110,3 +110,20 @@ def test_deleting_the_account_leaves_nothing(client):
         assert conn.execute("select count(*) from sessions where uid = 'reader-a'").fetchone()[0] == 0
         assert conn.execute("select count(*) from docs where uid = 'reader-a'").fetchone()[0] == 0
         assert conn.execute("select count(*) from sessions").fetchone()[0] == 1  # the other reader's stays
+
+
+def test_a_sign_in_from_before_the_deletion_no_longer_counts(client):
+    # the app's last requests with the deleted account's token (valid up to an hour) made it again, with the
+    # bookmarks in it: an account no one could sign in to, and the staff's "give" by email found it
+    before = as_("reader-a", signed_in=int(time.time()) - 60)
+    client.put("/v1/me/docs/bookmarks", json={"version": 0, "data": {"marks": []}}, headers=before)
+    assert client.delete("/v1/me", headers=before).json() == {"deleted": True}
+    assert client.put("/v1/me/docs/bookmarks", json={"version": 0, "data": {"marks": [1]}}, headers=before).status_code == 401
+    assert client.get("/v1/me", headers=before).status_code == 401
+    with accounts.pool.connection() as conn:
+        assert conn.execute("select count(*) from readers where uid = 'reader-a'").fetchone()[0] == 0
+        assert conn.execute("select count(*) from docs where uid = 'reader-a'").fetchone()[0] == 0
+    # signed in again after it (a staff deletion keeps the Google account and its uid): in, from nothing
+    after = as_("reader-a", signed_in=int(time.time()) + 2)
+    assert client.get("/v1/me", headers=after).json() == {"sessions": 0, "docs": []}
+    assert client.get("/v1/me", headers=as_("reader-b")).status_code == 200  # the others as before

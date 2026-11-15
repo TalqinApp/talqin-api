@@ -26,7 +26,7 @@ def db(monkeypatch):
     monkeypatch.setattr(accounts, "DATABASE", URL)
     accounts.open_db()
     with accounts.pool.connection() as conn:
-        conn.execute("truncate readers, plan_grants, trials, usage, quota, staff_log cascade")
+        conn.execute("truncate readers, readers_gone, plan_grants, trials, usage, quota, staff_log cascade")
     yield accounts.pool
     accounts.close_db()
 

@@ -60,7 +60,7 @@ def db(monkeypatch, tmp_path):
     monkeypatch.setattr(mistakes, "DIR", tmp_path)
     accounts.open_db()
     with accounts.pool.connection() as conn:
-        conn.execute("truncate readers, plan_grants, trials, usage, quota, mistakes cascade")
+        conn.execute("truncate readers, readers_gone, plan_grants, trials, usage, quota, mistakes cascade")
     app = FastAPI()
     app.include_router(accounts.router)
     app.include_router(mistakes.router)

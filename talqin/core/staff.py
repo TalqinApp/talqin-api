@@ -70,11 +70,16 @@ def reader_row(conn, uid):
 
 
 def find(conn, who):
-    """A reader by uid, or by email."""
-    row = conn.execute("select uid from readers where uid = %s or lower(email) = lower(%s) limit 1", (who, who)).fetchone()
-    if row is None:
+    """A reader by uid, or by email: the account seen last, when several had it (one deleted and made again by
+    Google, a new uid); the others are said (on the server's screen)."""
+    rows = conn.execute("""select uid, seen from readers where uid = %s or lower(email) = lower(%s)
+                           order by uid = %s desc, seen desc""", (who, who, who)).fetchall()
+    if not rows:
         raise HTTPException(404, f"no reader {who!r}")
-    return row[0]
+    if len(rows) > 1 and rows[0][0] != who:
+        print(f"{len(rows)} accounts with {who}: {rows[0][0]} (seen {iso(rows[0][1])}), not "
+              + ", ".join(f"{u} (seen {iso(s)})" for u, s in rows[1:]), file=sys.stderr)
+    return rows[0][0]
 
 
 @router.get("/readers")

@@ -55,7 +55,7 @@ def db(monkeypatch, tmp_path):
     recordings._recent.clear()
     accounts.open_db()
     with accounts.pool.connection() as conn:
-        conn.execute("""truncate readers, plan_grants, trials, usage, quota, staff_log, checkouts, recordings, reports,
+        conn.execute("""truncate readers, readers_gone, plan_grants, trials, usage, quota, staff_log, checkouts, recordings, reports,
                         mistakes, sessions, docs, feed cascade""")
     yield asked
     accounts.close_db()

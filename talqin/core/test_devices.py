@@ -24,7 +24,7 @@ def client(monkeypatch):
     monkeypatch.setattr(recordings, "STAFF_TOKEN", "staff-key-of-the-test")
     accounts.open_db()
     with accounts.pool.connection() as conn:
-        conn.execute("truncate readers, devices cascade")
+        conn.execute("truncate readers, readers_gone, devices cascade")
     app = FastAPI()
     app.include_router(accounts.router)
     app.include_router(devices.router)
