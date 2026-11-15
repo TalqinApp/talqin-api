@@ -2,23 +2,30 @@
 streaks and statistics need Basic. Mistake checking: the trial (7 days, 100 words a day, once per account and per
 phone, from the first checking recitation), Basic (100 words a day), Medium (5 hours a week), Pro (12 hours a week,
 and its saved mistakes). Prices and amounts are settings. A reader's plan at any moment is the best one running: paid
-(Chargily) or given by the staff; else the trial while it lasts; else Free.
+(Chargily), given by the staff, or the launch's; else the trial while it lasts; else Free.
+
+The launch: until LAUNCH_UNTIL (2027), Pro is free for the readers who ask for it on talqin.app (once per account, until
+then). They wait in the line after those given a plan by the staff (and, from 2027, those who paid). Payments start on
+PAYMENTS_FROM.
 
 Words are those given a verdict; hours, the audio sent to a judge. Days and weeks are Algeria's (UTC+1, no summer
 time): a day from midnight, a week from Sunday.
 
-  GET /v1/plans       the plans: what each opens, how much, the prices (for the plan screens and the websites)
-  GET /v1/me/plan     the reader's plan: its end, the trial, what is used and left, when it comes back, features
+  GET  /v1/plans       the plans: what each opens, how much, the prices; the launch; when payments start
+  GET  /v1/me/plan     the reader's plan: its end, where it comes from, the trial, what is used and left, when it comes
+                       back, features; the launch (open, given to them)
+  POST /v1/me/launch   the launch's free Pro for this reader (talqin.app/free); their plan as GET /v1/me/plan says it
 
 Settings: PLAN_PRICES (basic:300,medium:750,pro:850), WORDS_DAY (trial:100,basic:100), HOURS_WEEK (medium:5,pro:12),
-TRIAL_DAYS (7).
+TRIAL_DAYS (7), LAUNCH_UNTIL (2027-01-01T00:00:00+01:00), LAUNCH_PLAN (pro), LAUNCH_OPEN (1; 0: no new ones, those given
+keep theirs), PAYMENTS_FROM (2027-01-01).
 """
 import asyncio
 import math
 import os
 from datetime import datetime, time as dtime, timedelta, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from . import accounts
 from .judge import Who, line_status
@@ -49,6 +56,15 @@ PRICES = setting("PLAN_PRICES", "basic:300,medium:750,pro:850")
 WORDS_DAY = setting("WORDS_DAY", "trial:100,basic:100")
 HOURS_WEEK = setting("HOURS_WEEK", "medium:5,pro:12", float)
 TRIAL_DAYS = int(os.environ.get("TRIAL_DAYS", "7"))
+LAUNCH_UNTIL = datetime.fromisoformat(os.environ.get("LAUNCH_UNTIL", "2027-01-01T00:00:00+01:00"))
+LAUNCH_PLAN = os.environ.get("LAUNCH_PLAN", "pro")
+LAUNCH_OPEN = os.environ.get("LAUNCH_OPEN", "1") != "0"
+PAYMENTS_FROM = os.environ.get("PAYMENTS_FROM", "2027-01-01")
+
+
+def launch_on(at=None):
+    """Is the launch's free plan given now to those who ask?"""
+    return LAUNCH_OPEN and (at or now()) < LAUNCH_UNTIL
 
 SCHEMA = """
 create table if not exists plan_grants (
@@ -120,11 +136,12 @@ class Plan:
     """A reader's plan at a moment, and what is left of it."""
 
     def __init__(self, name, ends=None, trial_ends=None, trial_free=False, quota=None, words_today=0, seconds_week=0.0,
-                 at=None):
+                 at=None, source=None):
         self.name, self.ends, self.trial_ends, self.trial_free = name, ends, trial_ends, trial_free
         self.quota = quota  # (extra words a day, extra hours a week, unlimited, until) while it holds; else None
         self.words_today, self.seconds_week = words_today, seconds_week
         self.at = at or now()
+        self.source = source  # a paid or given plan's: chargily, staff, launch (only when nothing else gives it)
 
     @property
     def features(self):
@@ -161,6 +178,7 @@ class Plan:
         checks = "checking" in self.features
         return {
             "plan": self.name,
+            "source": self.source if self.name in PAID else None,
             "ends": iso(self.ends if self.name in PAID else self.trial_ends if self.name == "trial" else None),
             "trial": {"available": self.trial_free, "ends": iso(self.trial_ends),
                       "days_left": math.ceil((self.trial_ends - self.at).total_seconds() / 86400) if self.name == "trial" else 0},
@@ -177,14 +195,18 @@ def iso(t):
 
 
 def plan_of(conn, uid, at=None):
-    """The reader's plan now (at): the best paid or given plan running, else the trial while it lasts, else Free."""
+    """The reader's plan now (at): the best paid or given plan running (until the last of its grants ends; its source
+    "launch" only when no other grant gives it), else the trial while it lasts, else Free."""
     at = at or now()
-    rows = conn.execute("""select plan, ends from plan_grants where uid = %s and starts <= %s
+    rows = conn.execute("""select plan, least(ended, ends), source from plan_grants where uid = %s and starts <= %s
                            and %s < least(ended, ends)""", (uid, at, at)).fetchall()  # least() skips a null
-    best, ends = "free", None
-    for p, e in rows:
+    best, ends, source = "free", None, None
+    for p, e, src in rows:
         if p in ORDER and (ORDER[p] > ORDER[best] or (p == best and e > ends)):
             best, ends = p, e
+    if best != "free":
+        source = next((src for p, e, src in sorted(rows, key=lambda r: r[1], reverse=True)
+                       if p == best and src != "launch"), "launch")
     t = conn.execute("select started from trials where uid = %s", (uid,)).fetchone()
     trial_ends = t[0] + timedelta(days=TRIAL_DAYS) if t else None
     if best == "free" and trial_ends and at < trial_ends:
@@ -196,7 +218,7 @@ def plan_of(conn, uid, at=None):
     seconds = conn.execute("select coalesce(sum(seconds), 0) from usage where uid = %s and day >= %s and day <= %s",
                            (uid, week_start(day), day)).fetchone()[0]
     return Plan(best, ends, trial_ends, trial_free=t is None, quota=q, words_today=int(words),
-                seconds_week=float(seconds), at=at)
+                seconds_week=float(seconds), at=at, source=source)
 
 
 def spend(uid, words, seconds, at=None):
@@ -233,7 +255,8 @@ def who_checks(start):
     if "checking" not in p.features:
         return "plan"
     left_w, left_s = p.left()
-    return Who(uid, p.name, left_w, left_s, iso(p.resets()), spent=lambda w, s: spend(uid, w, s), features=p.features)
+    return Who(uid, p.name, left_w, left_s, iso(p.resets()), spent=lambda w, s: spend(uid, w, s), features=p.features,
+               rank=1 if p.source == "launch" else None)  # the launch's free Pro: after those given or paid a plan
 
 
 async def checks(start):
@@ -263,17 +286,48 @@ accounts.on_forget.append(forget)
 router = APIRouter()
 
 
+def launch_json():
+    return {"plan": LAUNCH_PLAN, "until": iso(LAUNCH_UNTIL), "open": launch_on()}
+
+
 @router.get("/v1/plans")
 def plans_list():
+    from .billing import open_now
     return {"plans": [{"plan": p, "price": PRICES.get(p), "words_day": WORDS_DAY.get(p), "hours_week": HOURS_WEEK.get(p),
                        "features": FEATURES[p]} for p in PAID],
             "trial": {"days": TRIAL_DAYS, "words_day": WORDS_DAY.get("trial"), "features": FEATURES["trial"]},
+            "launch": launch_json(),
+            "payments": {"open": open_now(), "from": PAYMENTS_FROM},
             "currency": "DZD"}
+
+
+def reader_plan(conn, uid):
+    """GET /v1/me/plan's answer."""
+    p = plan_of(conn, uid).json()
+    given = conn.execute("select 1 from plan_grants where uid = %s and source = 'launch' limit 1", (uid,)).fetchone()
+    p["launch"] = {**launch_json(), "given": given is not None}
+    return p
 
 
 @router.get("/v1/me/plan")
 def my_plan(uid: str = Depends(accounts.reader)):
     with accounts.pool.connection() as conn:
-        p = plan_of(conn, uid).json()
+        p = reader_plan(conn, uid)
     p["checking_now"] = bool(line_status().get("up"))  # the judge answers now
+    return p
+
+
+@router.post("/v1/me/launch")
+def ask_launch(uid: str = Depends(accounts.reader)):
+    """The launch's free plan for this reader (asked on talqin.app): once per account, until LAUNCH_UNTIL."""
+    if not launch_on():
+        raise HTTPException(410, "the launch offer is over")
+    with accounts.pool.connection() as conn:
+        conn.execute("select pg_advisory_xact_lock(hashtext(%s))", (f"launch:{uid}",))  # one at a time per reader
+        if not conn.execute("select 1 from plan_grants where uid = %s and source = 'launch'", (uid,)).fetchone():
+            conn.execute("""insert into plan_grants (uid, plan, starts, ends, source, note)
+                            values (%s, %s, now(), %s, 'launch', 'the launch: free until it ends')""",
+                         (uid, LAUNCH_PLAN, LAUNCH_UNTIL))
+        p = reader_plan(conn, uid)
+    p["checking_now"] = bool(line_status().get("up"))
     return p

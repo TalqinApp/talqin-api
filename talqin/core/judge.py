@@ -85,12 +85,13 @@ def can_check(app):
 
 
 class Who:
-    """A reader allowed to check: their id, plan, rank in the line, and what is left of their plan (None: no limit);
+    """A reader allowed to check: their id, plan, rank in the line (by the plan; the launch's free Pro: 1), and what is
+    left of their plan (None: no limit);
     spent(words, seconds) is told what this recitation used (plans.py keeps it); features: the plan's (with
     voice_history, the marked words' clips are kept: mistakes.py)."""
 
-    def __init__(self, who, plan, left_words=None, left_s=None, resets=None, spent=None, features=()):
-        self.who, self.plan, self.rank = who, plan, RANK.get(plan, 2)
+    def __init__(self, who, plan, left_words=None, left_s=None, resets=None, spent=None, features=(), rank=None):
+        self.who, self.plan, self.rank = who, plan, RANK.get(plan, 2) if rank is None else rank
         self.left_words, self.left_s, self.resets = left_words, left_s, resets
         self.spent, self.features = spent, features
 

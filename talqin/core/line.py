@@ -17,7 +17,7 @@ A worker (judge.py) asks for a place over TCP, one JSON line each way:
   {"want": "status"} -> {"up", "places", "used", "waiting", "brake", "refusing", "gpu_c", "cpu_c"}
 
 Run:  python -m talqin.core.line
-Settings: JUDGE_URL (ws://10.0.0.2:8791; none: no judge), JUDGE_PLACES (10), JUDGE_KEPT (2), OVERFLOW_AFTER (20),
+Settings: JUDGE_URL (ws://10.0.0.2:8791; none: no judge), JUDGE_PLACES (10), JUDGE_KEPT (2), OVERFLOW_AFTER (120),
 TRIAL_WAIT (120), HEAT_PLACES (6), LINE_PORT (8200), DISCORD_WEBHOOK_ALERTS.
 """
 import asyncio
@@ -278,7 +278,7 @@ def from_env():
     e = os.environ.get
     webhook = e("DISCORD_WEBHOOK_ALERTS", "")
     return Line(e("JUDGE_URL", "").strip(), places=int(e("JUDGE_PLACES", "10")), kept=int(e("JUDGE_KEPT", "2")),
-                overflow_after=float(e("OVERFLOW_AFTER", "20")), trial_wait=float(e("TRIAL_WAIT", "120")),
+                overflow_after=float(e("OVERFLOW_AFTER", "120")), trial_wait=float(e("TRIAL_WAIT", "120")),
                 heat_places=int(e("HEAT_PLACES", "6")),
                 alert=(lambda text: post_alert(webhook, text)) if webhook else None)
 

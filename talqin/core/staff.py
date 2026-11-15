@@ -147,7 +147,7 @@ def end(conn, gid, paid, who):
     if row is None:
         raise HTTPException(404, "no such plan")
     uid, source, ended = row
-    if source != "staff" and not paid:
+    if source == "chargily" and not paid:
         raise HTTPException(409, "a paid plan: say paid=yes to end it")
     if ended is None:
         conn.execute("update plan_grants set ended = now() where id = %s", (gid,))

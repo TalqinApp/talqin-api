@@ -167,3 +167,34 @@ def test_deleting_an_account_keeps_the_phones_trial(db):
     assert plans.who_checks(start("a2")) == "plan"  # a new account on that phone
     with db.connection() as conn:
         assert conn.execute("select count(*) from usage where uid = 'a'").fetchone()[0] == 0
+
+
+def test_the_launchs_free_pro_for_who_asks(client, db, monkeypatch):
+    monkeypatch.setattr(plans, "LAUNCH_UNTIL", plans.now() + timedelta(days=40))
+    got = client.get("/v1/plans").json()
+    assert got["launch"]["plan"] == "pro" and got["launch"]["open"] is True
+    assert got["payments"] == {"open": False, "from": plans.PAYMENTS_FROM}  # Chargily off
+    me = client.get("/v1/me/plan", headers=as_("a")).json()
+    assert (me["plan"], me["source"], me["launch"]["given"]) == ("free", None, False)
+    assert client.post("/v1/me/launch").status_code == 401
+    r = client.post("/v1/me/launch", headers=as_("a"))
+    assert r.status_code == 200
+    me = r.json()
+    assert (me["plan"], me["source"], me["launch"]["given"]) == ("pro", "launch", True)
+    assert me["ends"] == plans.iso(plans.LAUNCH_UNTIL) and "mistake_stats" in me["features"]
+    assert client.post("/v1/me/launch", headers=as_("a")).status_code == 200  # asked again: the same, once
+    with db.connection() as conn:
+        assert conn.execute("select count(*) from plan_grants where uid = 'a' and source = 'launch'").fetchone()[0] == 1
+    # checking: Pro's hours, after those given or paid a plan in the line
+    w = plans.who_checks(start("a"))
+    assert (w.plan, w.rank, w.left_s) == ("pro", 1, 12 * 3600)
+    grant(db, "a", "pro", plans.now() - timedelta(days=1), 3)  # the staff gives them Pro too: theirs comes first
+    assert plans.who_checks(start("a")).rank == 0 and plan(db, "a", plans.now()).source == "staff"
+    assert plan(db, "a", plans.now()).ends == plans.LAUNCH_UNTIL  # until the last of the two
+    # closed (or over): none given any more; those given keep theirs until it ends
+    monkeypatch.setattr(plans, "LAUNCH_OPEN", False)
+    assert client.post("/v1/me/launch", headers=as_("b")).status_code == 410
+    assert client.get("/v1/me/plan", headers=as_("a")).json()["plan"] == "pro"
+    monkeypatch.setattr(plans, "LAUNCH_OPEN", True)
+    monkeypatch.setattr(plans, "LAUNCH_UNTIL", plans.now() - timedelta(seconds=1))
+    assert client.post("/v1/me/launch", headers=as_("b")).status_code == 410
