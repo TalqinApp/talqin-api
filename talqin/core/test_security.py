@@ -42,7 +42,7 @@ def db(monkeypatch, tmp_path):
     monkeypatch.setattr(recordings, "STAFF_TOKEN", "staff-key")
     monkeypatch.setattr(recordings, "DIR", tmp_path / "recordings")
     monkeypatch.setattr(mistakes, "DIR", tmp_path / "mistakes")
-    monkeypatch.setattr(billing, "MODE", "test")
+    monkeypatch.setattr(billing, "MODE", "live")
     monkeypatch.setattr(billing, "KEY", SECRET)
     asked = []
 
@@ -489,6 +489,28 @@ def test_the_same_payment_sent_twice_at_once_counts_once(api):
     with accounts.pool.connection() as conn:
         assert conn.execute("select count(*) from plan_grants where ref = %s", (cid,)).fetchone()[0] == 1
         assert conn.execute("select status from checkouts where id = %s", (cid,)).fetchone()[0] == "paid"
+
+
+def signed_in(uid, email):
+    now = int(time.time())
+    t = jwt.encode({"iss": f"https://securetoken.google.com/{accounts.PROJECT}", "aud": accounts.PROJECT, "sub": uid,
+                    "iat": now, "exp": now + 3600, "email": email}, KEY, algorithm="RS256", headers={"kid": "test"})
+    return {"Authorization": f"Bearer {t}"}
+
+
+def test_test_mode_pays_only_for_testers(api, monkeypatch):
+    monkeypatch.setattr(billing, "MODE", "test")
+    assert api.get("/v1/billing/quotes", headers=as_("x")).json()["open"] is False  # test mode, not a tester
+    r = api.post("/v1/billing/checkout", headers=as_("x"), json={"plan": "pro"})
+    assert (r.status_code, r.json()["detail"]) == (503, "payment opens soon")  # the test page would pay without money
+    give("x", "basic")  # a tester: a plan given by the staff
+    assert api.get("/v1/billing/quotes", headers=as_("x")).json()["open"] is True
+    assert api.post("/v1/billing/checkout", headers=as_("x"), json={"plan": "pro"}).status_code == 200
+    monkeypatch.setattr(billing, "TESTERS", {"y@example.com"})
+    y = signed_in("y", "Y@example.com")
+    assert api.post("/v1/billing/checkout", headers=y, json={"plan": "pro"}).status_code == 200  # a tester by email
+    monkeypatch.setattr(billing, "MODE", "live")
+    assert api.post("/v1/billing/checkout", headers=as_("z"), json={"plan": "pro"}).status_code == 200  # live: all
 
 
 def test_checkouts_asked_without_end(api, monkeypatch):

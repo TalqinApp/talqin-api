@@ -27,7 +27,7 @@ def client(monkeypatch):
     monkeypatch.setattr(accounts, "signing_key", lambda t: KEY.public_key())
     monkeypatch.setattr(accounts, "DATABASE", URL)
     monkeypatch.setattr(recordings, "STAFF_TOKEN", "staff-key")
-    monkeypatch.setattr(billing, "MODE", "test")
+    monkeypatch.setattr(billing, "MODE", "live")  # (test mode: only testers, test_security.py)
     monkeypatch.setattr(billing, "KEY", SECRET)
     asked = []
 
@@ -135,12 +135,18 @@ def test_more_credit_than_the_price_becomes_days(client):
     assert days > timedelta(days=30)  # the rest of the 900 DA as more days of Pro
 
 
-def test_income(client):
+def test_income(client, monkeypatch):
+    monkeypatch.setattr(billing, "MODE", "test")
+    monkeypatch.setattr(billing, "may_pay", lambda conn, uid: True)  # a tester
+    hook(client, buy(client, "t", "pro"), amount=850)  # Chargily's test mode: no money, apart
+    monkeypatch.setattr(billing, "MODE", "live")
     hook(client, buy(client, "a", "pro"))
     hook(client, buy(client, "b", "basic"))
     assert client.get("/v1/staff/income").status_code == 401
-    m = client.get("/v1/staff/income", headers={"Authorization": "Bearer staff-key"}).json()["months"][0]
+    got = client.get("/v1/staff/income", headers={"Authorization": "Bearer staff-key"}).json()
+    m = got["months"][0]
     assert (m["payments"], m["dzd"], m["plans"]["pro"]) == (2, 1150, {"payments": 1, "dzd": 850})
+    assert got["test"] == {"payments": 1, "dzd": 850}
 
 
 def serve(app):

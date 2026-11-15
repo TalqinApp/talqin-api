@@ -25,6 +25,7 @@ services:
       TRIAL_DAYS: ${TRIAL_DAYS:-7}
       CHARGILY_MODE: ${CHARGILY_MODE:-off}  # paying for a plan (billing.py): off, test, live
       CHARGILY_SECRET_KEY: ${CHARGILY_SECRET_KEY:-}
+      CHARGILY_TESTERS: ${CHARGILY_TESTERS:-}  # test mode: these emails may pay too (and readers given a plan)
       BILLING_BACK: ${BILLING_BACK:-https://talqin.app/plans}
     image: talqin-core
     volumes:

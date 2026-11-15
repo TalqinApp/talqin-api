@@ -19,7 +19,9 @@ gives days for what it paid, not another month).
 
 Settings: CHARGILY_MODE (off: no payment yet; test; live), CHARGILY_SECRET_KEY, CHARGILY_API (by mode:
 https://pay.chargily.net/test/api/v2 or https://pay.chargily.net/api/v2; a fake one in tests), BILLING_BACK (where the
-reader comes back: https://talqin.app/plans), BILLING_WEBHOOK (https://core.talqin.app/v1/billing/chargily).
+reader comes back: https://talqin.app/plans), BILLING_WEBHOOK (https://core.talqin.app/v1/billing/chargily),
+CHARGILY_TESTERS (emails; in test mode, they and the readers given a plan by the staff may pay: the test page pays
+without money). Test payments are kept apart from the income.
 """
 import asyncio
 import hashlib
@@ -49,6 +51,18 @@ MONTH = 30  # days a payment buys
 MIN_CHARGE = int(os.environ.get("CHARGILY_MIN", "50"))  # the smallest payment taken, in dinars
 FRESH = timedelta(hours=2)  # a checkout's quote holds this long (when nothing changed meanwhile)
 PER_HOUR = 10  # checkouts a reader may ask for in an hour
+# Chargily's test page pays without money: in test mode only the testers may ask for a checkout (a plan given by the
+# staff, now or before, or their email here); the others are told payment opens soon
+TESTERS = {e.strip().lower() for e in os.environ.get("CHARGILY_TESTERS", "").split(",") if e.strip()}
+
+
+def may_pay(conn, uid):
+    if MODE != "test":
+        return True
+    if conn.execute("select 1 from plan_grants where uid = %s and source = 'staff' limit 1", (uid,)).fetchone():
+        return True
+    row = conn.execute("select lower(email) from readers where uid = %s", (uid,)).fetchone()
+    return bool(row and row[0] in TESTERS)
 
 
 def back_ok(url):
@@ -77,6 +91,11 @@ def chargily(path, body):
         with urllib.request.urlopen(req, timeout=20) as r:
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
+        try:
+            why = e.read()[:500].decode("utf-8", "replace")
+        except Exception:
+            why = ""
+        print(json.dumps({"billing": {"chargily": e.code, "path": path, "why": why}}), flush=True)  # the log only
         raise HTTPException(502, f"chargily: HTTP {e.code}") from e
     except OSError as e:
         raise HTTPException(502, f"chargily: {e}") from e
@@ -124,7 +143,8 @@ def quote(conn, uid, plan, at=None):
 @router.get("/v1/billing/quotes")
 def quotes(uid: str = Depends(accounts.reader)):
     with accounts.pool.connection() as conn:
-        return {"quotes": [quote(conn, uid, p) for p in PAID if p in PRICES], "open": open_now()}
+        return {"quotes": [quote(conn, uid, p) for p in PAID if p in PRICES],
+                "open": open_now() and may_pay(conn, uid), "mode": MODE}
 
 
 class Checkout(BaseModel):
@@ -141,6 +161,8 @@ def checkout(body: Checkout, uid: str = Depends(accounts.reader)):
         raise HTTPException(422, "no such plan")
     back = body.back if back_ok(body.back) else BACK
     with accounts.pool.connection() as conn:
+        if not may_pay(conn, uid):
+            raise HTTPException(503, "payment opens soon")
         if conn.execute("select count(*) from checkouts where uid = %s and created > now() - interval '1 hour'",
                         (uid,)).fetchone()[0] >= PER_HOUR:
             raise HTTPException(429, "too many checkouts this hour")
@@ -154,8 +176,8 @@ def checkout(body: Checkout, uid: str = Depends(accounts.reader)):
     if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not isinstance(c.get("checkout_url"), str):
         raise HTTPException(502, "chargily: no checkout")
     with accounts.pool.connection() as conn:
-        conn.execute("""insert into checkouts (id, uid, plan, amount, kind, basis) values (%s, %s, %s, %s, %s, %s)
-                        on conflict (id) do nothing""", (c["id"], uid, body.plan, q["price"], q["kind"], held))
+        conn.execute("""insert into checkouts (id, uid, plan, amount, kind, basis, mode) values (%s, %s, %s, %s, %s, %s, %s)
+                        on conflict (id) do nothing""", (c["id"], uid, body.plan, q["price"], q["kind"], held, MODE))
     return {"url": c["checkout_url"], "price": q["price"], "kind": q["kind"]}
 
 
@@ -170,6 +192,7 @@ create table if not exists checkouts (
   updated timestamptz not null default now());
 alter table checkouts add column if not exists kind text;
 alter table checkouts add column if not exists basis text;
+alter table checkouts add column if not exists mode text;  -- test (Chargily's test mode: no money) or live
 create index if not exists checkouts_uid on checkouts (uid, created);
 """
 accounts.more_schema.append(SCHEMA)
@@ -228,10 +251,12 @@ def event_in(body, signature):
         raise HTTPException(403, "not Chargily's signature")
     try:
         event = json.loads(body)
-        kind, c = event.get("type", ""), event.get("data") or {}
+        kind, c = str(event.get("type", "")), event.get("data") or {}
         ref, paid = str(c.get("id", "")), int(c.get("amount") or 0)
     except (ValueError, TypeError, AttributeError):
         raise HTTPException(422, "not a checkout event")
+    print(json.dumps({"billing": {"event": kind[:40], "checkout": ref[:40], "livemode": event.get("livemode")}}),
+          flush=True)
     with accounts.pool.connection() as conn:
         # the checkout held until the commit: the same event sent twice at once is credited once
         row = conn.execute("select uid, plan, amount, basis, created from checkouts where id = %s for update",
@@ -239,7 +264,8 @@ def event_in(body, signature):
         if row is None:
             return {"ok": True, "known": False}  # not one of ours
         uid, plan, amount, held, asked = row
-        state = {"checkout.paid": "paid", "checkout.failed": "failed", "checkout.canceled": "canceled"}.get(kind)
+        state = {"checkout.paid": "paid", "checkout.failed": "failed", "checkout.canceled": "canceled",
+                 "checkout.expired": "expired"}.get(kind)
         if state == "paid" and paid < amount:
             raise HTTPException(422, "paid less than the plan's price")
         if state:  # a paid one stays paid, whatever comes after
@@ -252,14 +278,19 @@ def event_in(body, signature):
 
 @router.get("/v1/staff/income", dependencies=[Depends(staff)])
 def income():
-    """Payments by month (Algeria time), by plan: how many and how much."""
+    """Payments by month (Algeria time), by plan: how many and how much; those of Chargily's test mode apart (no
+    money)."""
     with accounts.pool.connection() as conn:
-        rows = conn.execute("""select to_char(created at time zone 'Africa/Algiers', 'YYYY-MM') as month, plan, count(*),
-                               sum(amount) from plan_grants where source = 'chargily' group by 1, 2 order by 1 desc, 2""").fetchall()
+        rows = conn.execute("""select to_char(g.created at time zone 'Africa/Algiers', 'YYYY-MM') as month, g.plan,
+                               count(*), sum(g.amount) from plan_grants g left join checkouts c on c.id = g.ref
+                               where g.source = 'chargily' and coalesce(c.mode, 'live') <> 'test'
+                               group by 1, 2 order by 1 desc, 2""").fetchall()
+        test = conn.execute("""select count(*), coalesce(sum(g.amount), 0) from plan_grants g join checkouts c
+                               on c.id = g.ref where g.source = 'chargily' and c.mode = 'test'""").fetchone()
     months = {}
     for m, plan, n, total in rows:
         x = months.setdefault(m, {"month": m, "payments": 0, "dzd": 0, "plans": {}})
         x["payments"] += n
         x["dzd"] += int(total or 0)
         x["plans"][plan] = {"payments": n, "dzd": int(total or 0)}
-    return {"months": list(months.values())}
+    return {"months": list(months.values()), "test": {"payments": test[0], "dzd": int(test[1])}}
