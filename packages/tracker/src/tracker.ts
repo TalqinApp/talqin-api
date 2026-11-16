@@ -28,6 +28,18 @@ const LOST_S = 1.5 // live: the place not found near the reciter for this long, 
 const BACK_S = 0.2 // following: voice back this long after a pause (not a click) moves the marker to the next word
 const ELSEWHERE_SOUNDS = 20 // another surah is offered only for a phrase this long...
 const ELSEWHERE_WORDS = 3 // ...placed there over this many words (a word or two fit many places)
+const NEW_N = 14 // live: the newest sounds of the phrase, this many, are judged on their own...
+const NEW_MIN = 8 // ...once the phrase has this many
+const BACK_WORDS = 10 // ...against the words up to this many before the marker: said again (the reciter went back),
+const BACK_MARGIN = 4 // when they fit there better by this many sounds than where the phrase goes on,
+const BACK_MIN = 6 // and at least this well
+const HOLD = 0.25 // and the marker stays when under this share of them fits where it would go: other words are said
+const FAR = 120 // live: a place more than this many sounds further on than the reciter was (some 15 words)...
+const FAR_SOUNDS = 16 // ...is only believed from this many sounds heard: a few sounds fit many places
+const TRIM_BELOW = 0.9 // a phrase placed with a fit under this is looked at again: does its end fit the words too?
+const TRIM_SOUNDS = 8 // its end, from this many sounds, that does not: other words were said (not placed, not shown)
+const TRIM_FIT = 0.6 // ...unless they fit, this well, the words further on in the phrase (words left out between)
+const LEAD_IN = 10 // what else was said is searched with this many sounds before it (the words that led there)
 
 /** What the device does on its own. In the page the server finds the place and places every phrase (its model hears far
  * better, also in a noisy room), and the device moves the marker between the pauses; the tests run it all alone. */
@@ -279,7 +291,10 @@ export class Tracker {
         const all = this.codes(this.piece)
         const r = all.length >= 4 ? this.loc.readOn(all, this.pos, this.within ?? undefined) : null
         if (r !== null && r.score >= READ_ON) {
+          const fresh = this.newest(r.w1)
+          if (fresh === 'other') return now - this.knownAt >= LOST_S ? this.search(now) : []
           this.knownAt = now
+          if (fresh !== null) return this.wentBack(fresh)
           if (this.basmalaAside(r)) return []
           this.shown = this.lastWord = r.w1
           const skipped = this.loc.skipped(all, r.w0, r.w1)
@@ -287,7 +302,11 @@ export class Tracker {
         }
       }
       if (p === null || p.score < 0.55) return now - this.knownAt >= LOST_S ? this.search(now) : []
+      if (q.length < FAR_SOUNDS && this.s.wordStart[p.w0] - this.pos > FAR) return [] // a few sounds, far on: not yet
+      const fresh = this.newest(p.w1)
+      if (fresh === 'other') return now - this.knownAt >= LOST_S ? this.search(now) : []
       this.knownAt = now
+      if (fresh !== null) return this.wentBack(fresh)
       if (this.basmalaAside(p)) return []
       this.shown = p.w1
       // "said": the words just recited, shown at once in memorize mode; only when the place is sure
@@ -297,6 +316,58 @@ export class Tracker {
       return [{ type: 'interim', word: p.w1, said: [p.w0, p.w1], ...(skipped.length ? { skipped } : {}) }, ...this.place(p.w0, p.w1)]
     }
     return this.search(now)
+  }
+
+  /** The phrase's newest sounds judged on their own, the marker about to go to word w1 (where the last seconds as a
+   * whole fit). null: they are w1's words (or too few to tell). A word: the one they end in, before w1: the reciter
+   * went back and says words again; the last seconds still fit further on as a whole, by what was said before going
+   * back. 'other': they fit neither: other words are being said (an ayah that goes on otherwise than this one), the
+   * marker stays. */
+  private newest(w1: number): number | 'other' | null {
+    if (this.piece.length < NEW_MIN) return null
+    const s = this.s
+    const q = this.codes(this.piece.slice(-NEW_N))
+    const [first, last] = this.within ? [s.tokWord[this.within[0]], s.tokWord[this.within[1] - 1]] : [0, s.nWords - 1]
+    const lo = s.wordStart[Math.max(first, w1 - BACK_WORDS)]
+    const mid = s.wordStart[w1]
+    const hi = s.after(Math.min(last, w1 + 1))
+    const fit = this.loc.ends(q, lo, hi)
+    let here = 0 // ending in word w1, or in the one after it
+    for (let j = mid - lo + 1; j < fit.length; j++) if (fit[j] > here) here = fit[j]
+    let back = 0 // ending before w1: the nearest of the best
+    let at = 0
+    for (let j = 1; j < mid - lo + 1; j++)
+      if (fit[j] >= back) {
+        back = fit[j]
+        at = j
+      }
+    if (back >= BACK_MIN && back >= here + BACK_MARGIN) return s.tokWord[lo + at - 1]
+    return here < HOLD * q.length ? 'other' : null
+  }
+
+  /** The reciter went back and is saying word w again: the marker is there. */
+  private wentBack(w: number): Out[] {
+    this.shown = this.lastWord = w
+    return [{ type: 'interim', word: w, said: [w, w] }, ...this.place(w, w)]
+  }
+
+  /** The end of a phrase that is not the words it was placed on, though its start is: other words were said from there
+   * (an ayah that begins like this one and goes on otherwise). [The last word that is, the sounds of q up to there];
+   * null when the whole phrase is these words, or when its end is the words further on in them (words left out
+   * between: skipped, not other words). */
+  private unfitEnd(q: Uint8Array, place: Place): [number, number] | null {
+    const s = this.s
+    const [i, j] = this.loc.fitsUntil(q, place.w0, place.w1)
+    if (q.length - i < TRIM_SOUNDS || !j) return null
+    const at = s.wordStart[place.w0] + j // the first sound of the stream not said
+    let w = s.tokWord[at - 1]
+    if (2 * (at - s.wordStart[w]) < s.wordLen[w]) w-- // less than half of it said
+    if (w < place.w0 || w >= place.w1) return null
+    const rest = q.subarray(i)
+    const lo = s.wordStart[w + 1]
+    const hi = s.after(place.w1)
+    if (hi - lo >= rest.length >> 1 && 1 - this.loc.distance(rest, lo, hi) / rest.length >= TRIM_FIT) return null
+    return [w, i]
   }
 
   /** The whole Quran searched as the reciter speaks: the place unknown, or lost (not heard near the reciter). Found in
@@ -440,6 +511,21 @@ export class Tracker {
     if (place !== null && this.basmalaAside(place)) {
       place = null
       msg.special = 'basmala'
+    }
+    if (place !== null && place.score < TRIM_BELOW) {
+      const cut = this.unfitEnd(q, place)
+      if (cut) {
+        // the phrase ends in other words: they are not placed; where they are said is offered to the reader
+        // (searched with the words that led there, which both places share)
+        const whole = place
+        place = { ...place, w1: cut[0] }
+        const other = q.subarray(Math.max(0, cut[1] - LEAD_IN))
+        if (this.opts.find && other.length >= ELSEWHERE_SOUNDS && msg.elsewhere === undefined) {
+          const found = this.find(other)[0]
+          if (found && this.hasAyah(found) && found.w1 - found.w0 + 1 >= ELSEWHERE_WORDS &&
+              (found.w1 < whole.w0 || found.w0 > whole.w1 + BACK_WORDS)) msg.elsewhere = this.candidate(found)
+        }
+      }
     }
     if (place === null) {
       if (msg.special !== 'basmala' || this.pos === null) this.recent = [...this.recent, q].slice(-2)

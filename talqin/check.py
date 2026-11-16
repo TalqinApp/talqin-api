@@ -18,7 +18,8 @@ import torch
 import torchaudio
 
 from .asr import SR
-from .checker import plain, verdicts
+from .checker import plain, verdicts, verdicts_again
+from .locate import JUMP
 from .session import Engine, Session
 
 
@@ -101,6 +102,98 @@ def missed_stop(engine):
     print("a stop missed at a Mushaf stop sign: ok («اَ۬لَآ» after «اَ۬لسُّفَهَآءُ» is unsure with a note, both ways listed)")
 
 
+def judged(Q, L, heard, times, pos):
+    """A phrase's verdicts as session.judge gives them when mistakes are checked: (first word, last word, words,
+    extras, its passes or None). The phrase heard with full confidence and no inner silence."""
+    q = Q.encode(heard)
+    place = L.follow(q, pos)
+    again = L.passes(q, place.w0, place.w1) if (1 - place.score) * len(q) > JUMP else None
+    end = round(times[-1] + 0.3, 3)
+    if again:
+        return (*verdicts_again(Q, heard, [97] * len(heard), times, again[0], [], end), again[0])
+    return (place.w0, place.w1, *verdicts(Q, heard, [97] * len(heard), times, place.w0, place.w1, [], end), None)
+
+
+def repeats(engine):
+    """Words said again inside a phrase (no audio: the correct sounds stand for what was heard): the reciter says
+    words, goes back a few (as after a stop, or breaking off), and reads on. Every word is right, none is extra;
+    a slip corrected on the way back is right too, a slip in what is said last is still flagged."""
+    Q, L = engine.quran, engine.loc
+
+    def said(w0, upto, back, w1, stopped, wrong=None):
+        whole = Q.forms(w0, w1)[0]
+        first = Q.forms(w0, upto)[0] if stopped else whole[:upto - w0 + 1]  # stopped there, or broke off reading on
+        second = [list(x) for x in Q.forms(back, w1)[0]]
+        first = [list(x) for x in first]
+        if wrong:  # (which pass, word): its first consonant said as another one
+            part, w = wrong
+            toks = (first[w - w0] if part == 0 else second[w - back])
+            k = next(i for i, t in enumerate(toks) if t not in ("a", "i", "u", "a:", "i:", "u:"))
+            toks[k] = "k" if toks[k] != "k" else "q"
+        heard = [t for x in first + second for t in x]
+        return heard, [round(0.09 * i, 3) for i in range(len(heard))]
+
+    cases = [((67, 1), 5, 3, 8), ((67, 2), 3, 2, 7), ((36, 19), 5, 2, 9), ((18, 1), 4, 4, 7), ((2, 2), 4, 2, 7),
+             ((1, 2), 1, 0, 3), ((55, 1), 3, 1, 7), ((112, 1), 2, 1, 3)]
+    for (s, a), upto, back, last in cases:
+        w0 = Q.first_word[s, a]
+        for stopped in (True, False):
+            heard, times = said(w0, w0 + upto, w0 + back, w0 + last, stopped)
+            a0, a1, words, extras, again = judged(Q, L, heard, times, Q.word_start[w0])
+            flagged = [(Q.text[x["w"]], x["v"], x.get("got")) for x in words if x["v"] != "ok"]
+            assert again and (a0, a1) == (w0, w0 + last) and not flagged and not extras, \
+                ((s, a), stopped, again, a0 - w0, a1 - w0, flagged, extras)
+    w0 = Q.first_word[67, 1]
+    # a slip in the first pass, said right on the way back: right
+    heard, times = said(w0, w0 + 5, w0 + 3, w0 + 8, True, wrong=(0, w0 + 4))
+    _, _, words, extras, again = judged(Q, L, heard, times, Q.word_start[w0])
+    assert again and not extras and all(x["v"] == "ok" for x in words), [x for x in words if x["v"] != "ok"]
+    # a slip in the pass said last: flagged, and only that word
+    heard, times = said(w0, w0 + 5, w0 + 3, w0 + 8, True, wrong=(1, w0 + 4))
+    _, _, words, extras, again = judged(Q, L, heard, times, Q.word_start[w0])
+    assert again and [x["w"] for x in words if x["v"] != "ok"] == [w0 + 4], [x for x in words if x["v"] != "ok"]
+    # read straight through: no pass, as before
+    for (s, a), _, _, last in cases:
+        w0 = Q.first_word[s, a]
+        heard = [t for x in Q.forms(w0, w0 + last)[0] for t in x]
+        assert L.passes(Q.encode(heard), w0, w0 + last) is None, (s, a)
+    print(f"words said again inside a phrase: ok ({2 * len(cases)} repeats all right, a corrected slip right, "
+          "a slip said last flagged)")
+
+
+def short_stops(engine):
+    """A stop too short for the pause detector (no audio; no inner silence given): the word said as at a stop and
+    the next one as after it, their sounds a little apart. Right when they are apart (the stop is heard in the
+    sounds), a mistake as before when they follow each other with no gap."""
+    Q = engine.quran
+    done = 0
+    for (s, a), n in ((2, 2), 7), ((67, 1), 8), ((36, 19), 9), ((18, 1), 7), ((3, 2), 6):
+        w0 = Q.first_word[s, a]
+        w1 = w0 + n
+        for stop in range(w0, w1):
+            if Q.ayah[stop + 1] != Q.ayah[stop]:
+                continue
+            usual = Q.forms(w0, w1)
+            form = next((f for f in Q.forms(w0, w1, (stop,)) if f not in usual
+                         and all(f[stop - w0] != u[stop - w0] for u in usual)), None)
+            if form is None:
+                continue  # stopping there changes nothing (the word ends in a long vowel, say)
+            heard = [t for x in form for t in x]
+            k = sum(len(x) for x in form[:stop - w0 + 1])  # the first sound after the stop
+            for gap, right in ((0.8, True), (0.0, False)):
+                times, t = [], 0.0
+                for i in range(len(heard)):
+                    t += 0.09 + (gap if i == k else 0)
+                    times.append(round(t, 3))
+                words, _ = verdicts(Q, heard, [97] * len(heard), times, w0, w1, [], round(t + 0.3, 3))
+                flagged = [x for x in words if x["v"] not in ("ok",) and x["w"] in (stop, stop + 1)]
+                assert bool(flagged) != right, ((s, a), Q.text[stop], gap, flagged)
+            done += 1
+    assert done >= 5, done
+    print(f"a stop too short for the pause detector: ok ({done} stops right when the sounds are apart, flagged or "
+          "unsure when they are not)")
+
+
 def main():
     args = argparse.ArgumentParser(description="Check the engine on recordings, without a browser.")
     args.add_argument("files", nargs="*", help="recordings to check")
@@ -112,6 +205,8 @@ def main():
     Q = engine.quran
     following(engine)
     missed_stop(engine)
+    repeats(engine)
+    short_stops(engine)
     word = Q.first_word[tuple(map(int, args.start.split(":")))] if args.start else None
     for path in args.files:
         wav, sr = sf.read(path, dtype="float32", always_2d=True)

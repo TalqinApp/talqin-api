@@ -37,6 +37,18 @@ LOST_S = 1.5  # live: the place not found near the reciter for this long, the wh
 BACK_S = 0.2  # following: voice back this long after a pause (not a click) moves the marker to the next word
 ELSEWHERE_SOUNDS = 20  # another surah is offered only for a phrase this long...
 ELSEWHERE_WORDS = 3  # ...placed there over this many words (a word or two fit many places)
+NEW_N = 14  # live: the newest sounds of the phrase, this many, are judged on their own...
+NEW_MIN = 8  # ...once the phrase has this many
+BACK_WORDS = 10  # ...against the words up to this many before the marker: said again (the reciter went back),
+BACK_MARGIN = 4  # when they fit there better by this many sounds than where the phrase goes on,
+BACK_MIN = 6  # and at least this well
+HOLD = 0.25  # and the marker stays when under this share of them fits where it would go: other words are being said
+FAR = 120  # live: a place more than this many sounds further on than the reciter was (some 15 words)...
+FAR_SOUNDS = 16  # ...is only believed from this many sounds heard: a few sounds fit many places
+TRIM_BELOW = 0.9  # a phrase placed with a fit under this is looked at again: does its end fit the words too?
+TRIM_SOUNDS = 8  # its end, from this many sounds, that does not: other words were said (not placed, not shown said)
+TRIM_FIT = 0.6  # ...unless they fit, this well, the words further on in the phrase (words left out between)
+LEAD_IN = 10  # what else was said is searched with this many sounds before it (the words that led there)
 INF = math.inf
 
 Token = namedtuple("Token", "c t")  # a sound (its character) and when it was heard (seconds from the start)
@@ -277,7 +289,12 @@ class Tracker:
                 every = self.codes(self.piece)
                 r = self.loc.read_on(every, self.pos, self.within) if len(every) >= 4 else None
                 if r is not None and r.score >= READ_ON:
+                    new = self.newest(r.w1)
+                    if new == "other":
+                        return self.search(now) if now - self.known_at >= LOST_S else []
                     self.known_at = now
+                    if new is not None:
+                        return self.went_back(new)
                     if self.basmala_aside(r):
                         return []
                     self.shown = self.last_word = r.w1
@@ -286,7 +303,14 @@ class Tracker:
                              **({"skipped": skipped} if skipped else {})}, *self.place(r.w0, r.w1)]
             if p is None or p.score < 0.55:
                 return self.search(now) if now - self.known_at >= LOST_S else []
+            if len(q) < FAR_SOUNDS and self.s.word_start[p.w0] - self.pos > FAR:
+                return []  # a few sounds, far on from the reciter: not believed yet
+            new = self.newest(p.w1)
+            if new == "other":
+                return self.search(now) if now - self.known_at >= LOST_S else []
             self.known_at = now
+            if new is not None:
+                return self.went_back(new)
             if self.basmala_aside(p):
                 return []
             self.shown = p.w1
@@ -298,6 +322,53 @@ class Tracker:
             return [{"type": "interim", "word": p.w1, "said": [p.w0, p.w1], **({"skipped": skipped} if skipped else {})},
                     *self.place(p.w0, p.w1)]
         return self.search(now)
+
+    def newest(self, w1):
+        """The phrase's newest sounds judged on their own, the marker about to go to word w1 (where the last seconds
+        as a whole fit). None: they are w1's words (or too few to tell). A word: the one they end in, before w1:
+        the reciter went back and says words again; the last seconds still fit further on as a whole, by what was
+        said before going back. "other": they fit neither: other words are being said (an ayah that goes on
+        otherwise than this one), the marker stays."""
+        if len(self.piece) < NEW_MIN:
+            return None
+        s = self.s
+        q = self.codes(self.piece[-NEW_N:])
+        first, last = (s.tok_word[self.within[0]], s.tok_word[self.within[1] - 1]) if self.within else (0, s.n_words - 1)
+        lo, mid, hi = s.word_start[max(first, w1 - BACK_WORDS)], s.word_start[w1], s.after(min(last, w1 + 1))
+        fit = self.loc.ends(q, lo, hi)
+        here = max(fit[mid - lo + 1:])  # ending in word w1, or in the one after it
+        back, at = 0, 0
+        for j in range(1, mid - lo + 1):  # ending before w1: the nearest of the best
+            if fit[j] >= back:
+                back, at = fit[j], j
+        if back >= BACK_MIN and back >= here + BACK_MARGIN:
+            return s.tok_word[lo + at - 1]
+        return "other" if here < HOLD * len(q) else None
+
+    def went_back(self, w):
+        """The reciter went back and is saying word w again: the marker is there."""
+        self.shown = self.last_word = w
+        return [{"type": "interim", "word": w, "said": [w, w]}, *self.place(w, w)]
+
+    def unfit_end(self, q, place):
+        """The end of a phrase that is not the words it was placed on, though its start is: other words were said
+        from there (an ayah that begins like this one and goes on otherwise). (The last word that is, the sounds
+        of q up to there); None when the whole phrase is these words, or when its end is the words further on in
+        them (words left out between: skipped, not other words)."""
+        s = self.s
+        i, j = self.loc.fits_until(q, place.w0, place.w1)
+        if len(q) - i < TRIM_SOUNDS or not j:
+            return None
+        at = s.word_start[place.w0] + j  # the first sound of the stream not said
+        w = s.tok_word[at - 1]
+        if 2 * (at - s.word_start[w]) < len(s.words[w]):
+            w -= 1  # less than half of it said
+        if w < place.w0 or w >= place.w1:
+            return None
+        rest, lo, hi = q[i:], s.word_start[w + 1], s.after(place.w1)
+        if hi - lo >= len(rest) // 2 and 1 - self.loc._hw(rest, lo, hi)[0] / len(rest) >= TRIM_FIT:
+            return None
+        return w, i
 
     def search(self, now):
         """The whole Quran searched as the reciter speaks: the place unknown, or lost (not heard near the reciter).
@@ -438,6 +509,19 @@ class Tracker:
         if place is not None and self.basmala_aside(place):
             place = None
             msg["special"] = "basmala"
+        if place is not None and place.score < TRIM_BELOW:
+            cut = self.unfit_end(q, place)
+            if cut:
+                # the phrase ends in other words: they are not placed; where they are said is offered to the reader
+                # (searched with the words that led there, which both places share)
+                whole = place
+                place = place._replace(w1=cut[0])
+                other = q[max(0, cut[1] - LEAD_IN):]
+                if self.opts.find and len(other) >= ELSEWHERE_SOUNDS and "elsewhere" not in msg:
+                    found = self.find(other)[0]
+                    if (found and self.has_ayah(found) and found.w1 - found.w0 + 1 >= ELSEWHERE_WORDS
+                            and (found.w1 < whole.w0 or found.w0 > whole.w1 + BACK_WORDS)):
+                        msg["elsewhere"] = self.candidate(found)
         if place is None:
             if msg.get("special") != "basmala" or self.pos is None:
                 self.recent = (self.recent + [q])[-2:]

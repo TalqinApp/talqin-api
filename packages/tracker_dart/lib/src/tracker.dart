@@ -31,6 +31,18 @@ const double _lostS = 1.5; // live: the place not found near the reciter for thi
 const double _backS = 0.2; // following: voice back this long after a pause (not a click) moves the marker to the next word
 const int _elsewhereSounds = 20; // another surah is offered only for a phrase this long...
 const int _elsewhereWords = 3; // ...placed there over this many words (a word or two fit many places)
+const int _newN = 14; // live: the newest sounds of the phrase, this many, are judged on their own...
+const int _newMin = 8; // ...once the phrase has this many
+const int _backWords = 10; // ...against the words up to this many before the marker: said again (the reciter went back),
+const int _backMargin = 4; // when they fit there better by this many sounds than where the phrase goes on,
+const int _backMin = 6; // and at least this well
+const double _hold = 0.25; // and the marker stays when under this share of them fits where it would go: other words
+const int _far = 120; // live: a place more than this many sounds further on than the reciter was (some 15 words)...
+const int _farSounds = 16; // ...is only believed from this many sounds heard: a few sounds fit many places
+const double _trimBelow = 0.9; // a phrase placed with a fit under this is looked at again: does its end fit too?
+const int _trimSounds = 8; // its end, from this many sounds, that does not: other words were said (not placed)
+const double _trimFit = 0.6; // ...unless they fit, this well, the words further on in the phrase (words left out)
+const int _leadIn = 10; // what else was said is searched with this many sounds before it (the words that led there)
 
 /// What the device does on its own. Reciting from memory, the server judges every phrase and is told where the device
 /// heard the reciter; following and finding, the device does it all.
@@ -294,7 +306,10 @@ class Tracker {
         final all = _codes(_piece);
         final r = all.length >= 4 ? loc.readOn(all, _pos!, within: _within) : null;
         if (r != null && r.score >= _readOn) {
+          final fresh = _newest(r.w1);
+          if (fresh == _other) return now - _knownAt >= _lostS ? _search(now) : const [];
           _knownAt = now;
+          if (fresh != null) return _wentBack(fresh);
           if (_basmalaAside(r)) return const [];
           _shown = _lastWord = r.w1;
           final skipped = loc.skipped(all, r.w0, r.w1);
@@ -305,7 +320,11 @@ class Tracker {
         }
       }
       if (p == null || p.score < 0.55) return now - _knownAt >= _lostS ? _search(now) : const [];
+      if (q.length < _farSounds && s.wordStart[p.w0] - _pos! > _far) return const []; // a few sounds, far on: not yet
+      final fresh = _newest(p.w1);
+      if (fresh == _other) return now - _knownAt >= _lostS ? _search(now) : const [];
       _knownAt = now;
+      if (fresh != null) return _wentBack(fresh);
       if (_basmalaAside(p)) return const [];
       _shown = p.w1;
       // "said": the words just recited, shown at once in memorize mode; only when the place is sure
@@ -318,6 +337,58 @@ class Tracker {
       ];
     }
     return _search(now);
+  }
+
+  static const int _other = -1; // [_newest]: the newest sounds are other words
+
+  /// The phrase's newest sounds judged on their own, the marker about to go to word w1 (where the last seconds as a
+  /// whole fit). null: they are w1's words (or too few to tell). A word: the one they end in, before w1: the reciter
+  /// went back and says words again; the last seconds still fit further on as a whole, by what was said before going
+  /// back. [_other]: they fit neither: other words are being said (an ayah that goes on otherwise than this one), the
+  /// marker stays.
+  int? _newest(int w1) {
+    if (_piece.length < _newMin) return null;
+    final q = _codes(_piece.sublist(math.max(0, _piece.length - _newN)));
+    final (first, last) = _within != null ? (s.tokWord[_within!.$1], s.tokWord[_within!.$2 - 1]) : (0, s.nWords - 1);
+    final lo = s.wordStart[math.max(first, w1 - _backWords)], mid = s.wordStart[w1];
+    final hi = s.after(math.min(last, w1 + 1));
+    final fit = loc.ends(q, lo, hi);
+    var here = 0; // ending in word w1, or in the one after it
+    for (var j = mid - lo + 1; j < fit.length; j++) {
+      if (fit[j] > here) here = fit[j];
+    }
+    var back = 0, at = 0; // ending before w1: the nearest of the best
+    for (var j = 1; j < mid - lo + 1; j++) {
+      if (fit[j] >= back) {
+        back = fit[j];
+        at = j;
+      }
+    }
+    if (back >= _backMin && back >= here + _backMargin) return s.tokWord[lo + at - 1];
+    return here < _hold * q.length ? _other : null;
+  }
+
+  /// The reciter went back and is saying word w again: the marker is there.
+  List<Message> _wentBack(int w) {
+    _shown = _lastWord = w;
+    return [Interim(word: w, hasSaid: true, said: (w, w)), ..._place(w, w)];
+  }
+
+  /// The end of a phrase that is not the words it was placed on, though its start is: other words were said from there
+  /// (an ayah that begins like this one and goes on otherwise). (The last word that is, the sounds of q up to there);
+  /// null when the whole phrase is these words, or when its end is the words further on in them (words left out
+  /// between: skipped, not other words).
+  (int, int)? _unfitEnd(Uint8List q, Place place) {
+    final (i, j) = loc.fitsUntil(q, place.w0, place.w1);
+    if (q.length - i < _trimSounds || j == 0) return null;
+    final at = s.wordStart[place.w0] + j; // the first sound of the stream not said
+    var w = s.tokWord[at - 1];
+    if (2 * (at - s.wordStart[w]) < s.wordLen[w]) w--; // less than half of it said
+    if (w < place.w0 || w >= place.w1) return null;
+    final rest = Uint8List.sublistView(q, i);
+    final lo = s.wordStart[w + 1], hi = s.after(place.w1);
+    if (hi - lo >= rest.length >> 1 && 1 - loc.distance(rest, lo, hi) / rest.length >= _trimFit) return null;
+    return (w, i);
   }
 
   /// The whole Quran searched as the reciter speaks: the place unknown, or lost (not heard near the reciter). Found in
@@ -469,6 +540,23 @@ class Tracker {
     if (place != null && _basmalaAside(place)) {
       place = null;
       msg.special = 'basmala';
+    }
+    if (place != null && place.score < _trimBelow) {
+      final cut = _unfitEnd(q, place);
+      if (cut != null) {
+        // the phrase ends in other words: they are not placed; where they are said is offered to the reader
+        // (searched with the words that led there, which both places share)
+        final whole = place;
+        place = Place(score: place.score, w0: place.w0, w1: cut.$1, maybe: place.maybe);
+        final other = Uint8List.sublistView(q, math.max(0, cut.$2 - _leadIn));
+        if (opts.find && other.length >= _elsewhereSounds && msg.elsewhere == null) {
+          final found = _find(other).$1;
+          if (found != null && _hasAyah(found) && found.w1 - found.w0 + 1 >= _elsewhereWords &&
+              (found.w1 < whole.w0 || found.w0 > whole.w1 + _backWords)) {
+            msg.elsewhere = _candidate(found);
+          }
+        }
+      }
     }
     if (place == null) {
       if (msg.special != 'basmala' || _pos == null) {

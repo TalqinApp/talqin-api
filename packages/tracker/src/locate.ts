@@ -5,7 +5,8 @@ import type { Sounds } from './sounds'
 
 export const BACK = 600 // follow window, in sounds around where the reciter was (about 80 words each way)
 export const FWD = 600
-export const BACK_BY = 2 // going back must fit better than reading on by more than this many sounds (or a tenth)
+export const BACK_BY = 2 // reading on may fit worse than going back by this many sounds when they are the phrase's
+export const LEAD = 2 // first ones (these): a phrase's first sounds are said as after a stop
 export const SKIP_SOUNDS = 4 // words left out of a phrase count as skipped from this many sounds unheard (one short
 // word unheard is as often the model's miss)
 
@@ -141,10 +142,14 @@ export class Locator {
     const fwd = fs < hi - Math.floor(q.length / 2) ? this.hw(Q, fs, hi) : full
     // Same end but a better start: the reciter went back a word or two after the pause.
     const back = full[1][0][1] === fwd[1][0][1] && full[0] < fwd[0]
-    // Going back only when it fits clearly better: by more than a tenth of the sounds, and more than BACK_BY (the
-    // first sounds of a phrase are said as after a stop, أَلَا where the index reads on وَلَا, which is how the
-    // ayah before begins)
-    let [d, locs] = fwd[0] <= full[0] + Math.max(BACK_BY, 0.1 * q.length) && !back ? fwd : full
+    // Going back only when it fits clearly better: by more than a tenth of the sounds. Reading on also wins when it
+    // fits worse by up to BACK_BY sounds that are the phrase's first ones, said as after a stop (أَلَا where the
+    // index reads on وَلَا, which is how the ayah before begins): without them it fits as well. A sound or two wrong
+    // further in (غَاسِقٍ said again after وَمِن شَرِّ, where reading on is حَاسِدٍ) is a repeat.
+    let on = fwd[0] <= full[0] + 0.1 * q.length
+    if (!on && fwd[0] <= full[0] + BACK_BY) // (under six sounds: too few to tell a repeat, reading on)
+      on = q.length < 2 * LEAD + 2 || this.hw(new Query(q.subarray(LEAD)), fs, hi)[0] <= full[0] + 0.1 * q.length
+    let [d, locs] = on && !back ? fwd : full
     if (d === full[0]) locs = full[1]
     const near = (loc: Loc): Loc => [Math.max(loc[0] - pos, pos - 1 - loc[1], 0), loc[0] < pos ? 1 : 0] // reading on first
     let best = locs[0]
@@ -155,6 +160,65 @@ export class Locator {
     const place = this.words(q, best[0], best[1], within)
     place.maybe = ends.length > 1 ? ends.slice(0, 3) : []
     return place
+  }
+
+  /** Edit distance of q against the best stretch of sounds [lo, hi) of the stream. */
+  distance(q: Uint8Array, lo: number, hi: number): number {
+    return this.hw(new Query(q), lo, hi)[0]
+  }
+
+  /** The last sounds of q judged on their own against sounds [lo, hi) of the stream: for each place there (and before
+   * its first sound), how well they fit the text ending at it: sounds matched minus sounds wrong (heard or of the
+   * text), over as many of q's last sounds as fit best (0: none). hi - lo + 1 numbers. Where the reciter is now shows
+   * in what they said last, whatever came before it in the phrase (words said again, the start of an ayah that begins
+   * like another one). */
+  ends(q: Uint8Array, lo: number, hi: number): Int32Array {
+    const t = this.s.stream.subarray(lo, hi)
+    const row = new Int32Array(t.length + 1)
+    for (let i = 0; i < q.length; i++) {
+      const c = q[i]
+      let diag = 0
+      for (let j = 1; j < row.length; j++) {
+        const up = row[j]
+        let best = diag + (c === t[j - 1] ? 1 : -1)
+        if (up - 1 > best) best = up - 1
+        if (row[j - 1] - 1 > best) best = row[j - 1] - 1
+        row[j] = best > 0 ? best : 0
+        diag = up
+      }
+    }
+    return row
+  }
+
+  /** How far q fits words w0..w1 from their start: [sounds of q, sounds of the words] where the fit is at its best
+   * (sounds matched minus sounds wrong; the furthest such point). What q says after it is not these words. */
+  fitsUntil(q: Uint8Array, w0: number, w1: number): [number, number] {
+    const { stream, wordStart, wordLen } = this.s
+    const t = stream.subarray(wordStart[w0], wordStart[w1] + wordLen[w1])
+    const row = new Int32Array(t.length + 1)
+    for (let j = 0; j < row.length; j++) row[j] = -j
+    let best = 0
+    let bi = 0
+    let bj = 0
+    for (let i = 1; i <= q.length; i++) {
+      const c = q[i - 1]
+      let diag = row[0]
+      row[0] = -i
+      for (let j = 1; j < row.length; j++) {
+        const up = row[j]
+        let v = diag + (c === t[j - 1] ? 1 : -1)
+        if (up - 1 > v) v = up - 1
+        if (row[j - 1] - 1 > v) v = row[j - 1] - 1
+        row[j] = v
+        diag = up
+        if (v >= best) {
+          best = v
+          bi = i
+          bj = j
+        }
+      }
+    }
+    return [bi, bj]
   }
 
   /** The words of w0..w1 that q leaves out, in runs of at least SKIP_SOUNDS sounds: words skipped. A word is left out

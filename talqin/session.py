@@ -19,8 +19,8 @@ from collections import Counter
 import edlib
 
 from .asr import SR, Ear
-from .checker import check, to_arabic, verdicts
-from .locate import FWD, Locator
+from .checker import check, to_arabic, verdicts, verdicts_again
+from .locate import FWD, JUMP, Locator
 from .quran import Quran
 from .riwayat import served
 from .stream import load as load_stream, sounds as stream_sounds
@@ -365,12 +365,19 @@ class Session:
         Q, L = self.e.quran, self.e.loc
         q = Q.encode(heard)
         place = L.follow(q, self.pos) if self.pos is not None else None
+        again = None  # the phrase's passes, when the reciter went back and read on again inside it
+        if place is not None and self.checking and (1 - place.score) * len(q) > JUMP:
+            again = L.passes(q, place.w0, place.w1)
+            if again:
+                again, edits = again
+                place = place._replace(score=round(1 - edits / len(q), 3), w0=min(x[2] for x in again),
+                                       w1=max(x[3] for x in again), maybe=())
         if (place is None or place.score < 0.6) and self.device:  # lost or not placed yet: from the device's place
             anchor = self.device_anchor(p.t0)
             if anchor is not None and anchor != self.pos:
                 near = L.follow(q, anchor)
                 if place is None or near.score > place.score:
-                    place = near
+                    place, again = near, None
         if place is None or place.score < 0.6:  # unknown or lost: the rest of this surah, then the rest of the Quran
             found, cands = self.find(q, only=self.home) if self.home is not None else (None, [])
             if found and not any(Q.ayah[w] for w in range(found.w0, found.w1 + 1)):
@@ -380,6 +387,7 @@ class Session:
                 cands = sorted(cands + others, key=lambda c: -c.score)[:5]
             msg["candidates"] = [self.place_json(c) for c in cands]
             if found and (place is None or found.score >= place.score + 0.15):
+                again = None
                 if self.settled and Q.sura[found.w0] != self.home:
                     # another surah: the reader is asked before going there (for a phrase long enough to tell)
                     if len(q) >= ELSEWHERE_SOUNDS and found.w1 - found.w0 + 1 >= ELSEWHERE_WORDS:
@@ -398,13 +406,18 @@ class Session:
             return
         self.recent = []
         w0, w1 = place.w0, place.w1
+        at = again[-1][3] if again else w1  # the last word said (after going back: maybe before the furthest one)
         if self.guessed is not None:  # the marker jumped ahead as this piece started: did the reciter go back instead?
             self.back.append(w0 < self.guessed)
             self.guessed = None
         if self.checking:
             if self.last_word is not None and self.last_word + 1 < w0 <= self.last_word + SKIP_MAX and not msg.get("found"):
                 msg["skipped"] = [w for w in range(self.last_word + 1, w0) if Q.ayah[w]]  # basmala is optional
-            words, extras = verdicts(Q, heard, conf, times, w0, w1, p.silences, round(p.t1, 3))
+            if again:
+                w0, w1, words, extras = verdicts_again(Q, heard, conf, times, again, p.silences, round(p.t1, 3))
+                msg["again"] = [[a, b] for _, _, a, b in again]  # the words of each pass, in the order said
+            else:
+                words, extras = verdicts(Q, heard, conf, times, w0, w1, p.silences, round(p.t1, 3))
         else:  # following only: when each word was said, from the index's own sounds (no phonemizer, no verdicts)
             words, _ = check(Q, heard, conf, times, w0, [[Q.toks[w] for w in range(w0, w1 + 1)]], round(p.t1, 3))
             skipped = L.skipped(q, w0, w1)  # words of the phrase left out (not shown as recited)
@@ -414,6 +427,6 @@ class Session:
                 msg["skipped"] = skipped
         msg.update(w0=w0, w1=w1, score=place.score, words=words, extras=extras)
         self.known_at = self.heard_s
-        self.pos, self.last_word = Q.word_start[w1] + len(Q.toks[w1]), w1
+        self.pos, self.last_word = Q.word_start[at] + len(Q.toks[at]), w1
         self.home, self.settled = Q.sura[w1], True
         self.placed.append((p.t0, p.t1, w0, w1))

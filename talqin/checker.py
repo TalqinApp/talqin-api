@@ -14,6 +14,9 @@ import edlib
 from .quran import VOWELS
 
 UNSURE = 80  # % confidence under which a difference is only "unsure" (about half of the false alarms fall under it)
+GAP_S = 0.25  # a word's last sound and the next word's first one this far apart: the reciter stopped there, however
+# short the silence (a breath or the room's echo fills it for the pause detector) ...
+GAP_LONG_S = 0.6  # ... or this far when the last sound is a long vowel (it is held)
 EXTRA = 3  # sounds between two words from which they are an extra word, not a slip of a neighbour
 LETTER = {"b": "ب", "t": "ت", "θ": "ث", "ʒ": "ج", "ħ": "ح", "x": "خ", "d": "د", "ð": "ذ", "r": "ر", "z": "ز",
           "s": "س", "ʃ": "ش", "sˤ": "ص", "dˤ": "ض", "tˤ": "ط", "ðˤ": "ظ", "ʕ": "ع", "ɣ": "غ", "f": "ف", "q": "ق",
@@ -166,6 +169,8 @@ def check(quran, heard, conf, times, w0, forms, t_end, maybe=()):
         t1 = next((s for s in starts[k + 1:] if s is not None), t_end)
         h = [heard[i] for i in got[k]]
         word = {"w": w0 + k, "v": "ok", "t0": t0, "t1": t1}
+        if got[k]:
+            word["_heard"] = list(got[k])  # for stops_of: which of the heard sounds are this word's
         if tuple(h) in if_stop[k]:
             word.update(v="unsure", kind="unsure", exp=to_arabic(h), got=to_arabic(h),
                         conf=min((conf[i] for i in got[k]), default=100), why=stop_note(quran, w0 + k, if_stop[k][tuple(h)]))
@@ -181,13 +186,26 @@ def check(quran, heard, conf, times, w0, forms, t_end, maybe=()):
     return words, extras
 
 
-def stops_of(words, silences, w0, w1):
-    """Words followed by one of the piece's short inner silences (the reciter may have stopped there)."""
+def stops_of(words, silences, w0, w1, heard=(), times=()):
+    """Words the reciter may have stopped after: those followed by one of the piece's short inner silences, and those
+    with a sound well apart from the one heard next (a stop too short, or too filled by a breath or an echo, for
+    the pause detector to hear as silence). Before the stop is known, the sounds around it may be given to the wrong
+    one of the two words (a word said as at a stop, then a hamza: وَيُقِيمُونْ | ءَلصَّلَوٰةَ), so a gap after a
+    word's first sounds also counts for the word before."""
     out = set()
     for s0, _ in silences:
         before = [x["w"] for x in words if x["t0"] <= s0]
         if before and before[-1] < w1:
             out.add(before[-1])
+    owner = {i: x for x in words for i in x.get("_heard", ())}
+    for i in range(len(times) - 1):
+        x = owner.get(i)
+        if x is None or times[i + 1] - times[i] < (GAP_LONG_S if heard[i].endswith(":") else GAP_S):
+            continue
+        if x["w"] < w1:
+            out.add(x["w"])
+        if owner.get(i + 1) is x and i in x["_heard"][:2] and x["w"] > w0:
+            out.add(x["w"] - 1)
     return tuple(sorted(out))
 
 
@@ -196,7 +214,7 @@ def verdicts(quran, heard, conf, times, w0, w1, silences, t_end):
     then, if a word next to a Mushaf stop sign is flagged where no pause was heard, again with that stop allowed (a
     word right only with it becomes "unsure"). Flagged words get every correct way of saying them ("ways")."""
     words, extras = check(quran, heard, conf, times, w0, quran.forms(w0, w1), t_end)
-    stops = stops_of(words, silences, w0, w1)
+    stops = stops_of(words, silences, w0, w1, heard, times)
     if stops:
         words, extras = check(quran, heard, conf, times, w0, quran.forms(w0, w1, stops), t_end)
     flagged = {x["w"] for x in words if x["v"] != "ok"}
@@ -206,10 +224,29 @@ def verdicts(quran, heard, conf, times, w0, w1, silences, t_end):
         words, extras = check(quran, heard, conf, times, w0, quran.forms(w0, w1, stops), t_end,
                               [(s, quran.forms(w0, w1, tuple(sorted({*stops, s})))) for s in maybe])
     for x in words:
+        x.pop("_heard", None)
         ways = ways_of(quran, x["w"]) if x["v"] != "ok" else None
         if ways:
             x["ways"] = ways
     return words, extras
+
+
+def verdicts_again(quran, heard, conf, times, passes, silences, t_end):
+    """A piece in which the reciter went back and read on again (locate.passes): each pass is judged as a phrase of
+    its own (it starts as after a stop), and each word by the last pass that said it: what was said again, or
+    corrected, counts as it was said the last time. (first word, last word, words, extras)."""
+    per = []
+    for n, (h0, h1, a, b) in enumerate(passes):
+        end = times[passes[n + 1][0]] if n + 1 < len(passes) else t_end
+        inner = [(s0, s1) for s0, s1 in silences if times[h0] <= s0 and s1 <= end]
+        per.append((a, b, *verdicts(quran, heard[h0:h1], conf[h0:h1], times[h0:h1], a, b, inner, end)))
+    last = {w: n for n, (a, b, _, _) in enumerate(per) for w in range(a, b + 1)}
+    w0, w1 = min(last), max(last)
+    by_word = [{x["w"]: x for x in words} for _, _, words, _ in per]
+    words = [by_word[last[w]][w] for w in range(w0, w1 + 1)]
+    extras = [e for n, (a, _, _, ex) in enumerate(per) for e in ex
+              if last.get(e["after"]) == n or (e["after"] == a - 1 and n == 0)]
+    return w0, w1, words, extras
 
 
 def plain(text):

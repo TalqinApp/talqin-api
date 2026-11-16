@@ -9,7 +9,8 @@ import 'sounds.dart';
 
 const int back = 600; // follow window, in sounds around where the reciter was (about 80 words each way)
 const int fwd = 600;
-const int backBy = 2; // going back must fit better than reading on by more than this many sounds (or a tenth)
+const int backBy = 2; // reading on may fit worse than going back by this many sounds when they are the phrase's
+const int lead = 2; // first ones (these): a phrase's first sounds are said as after a stop
 const int skipSounds = 4; // words left out of a phrase count as skipped from this many sounds unheard (one short
 // word unheard is as often the model's miss)
 
@@ -172,10 +173,17 @@ class Locator {
     final forward = fs < hi - q.length ~/ 2 ? _hw(query, fs, hi) : full;
     // Same end but a better start: the reciter went back a word or two after the pause.
     final goBack = full.$2[0].end == forward.$2[0].end && full.$1 < forward.$1;
-    // Going back only when it fits clearly better: by more than a tenth of the sounds, and more than backBy (the first
-    // sounds of a phrase are said as after a stop, أَلَا where the index reads on وَلَا, which is how the ayah before
-    // begins)
-    var (d, locs) = forward.$1 <= full.$1 + math.max(backBy, 0.1 * q.length) && !goBack ? forward : full;
+    // Going back only when it fits clearly better: by more than a tenth of the sounds. Reading on also wins when it
+    // fits worse by up to backBy sounds that are the phrase's first ones, said as after a stop (أَلَا where the index
+    // reads on وَلَا, which is how the ayah before begins): without them it fits as well. A sound or two wrong
+    // further in (غَاسِقٍ said again after وَمِن شَرِّ, where reading on is حَاسِدٍ) is a repeat.
+    var on = forward.$1 <= full.$1 + 0.1 * q.length;
+    if (!on && forward.$1 <= full.$1 + backBy) {
+      // (under six sounds: too few to tell a repeat, reading on)
+      on = q.length < 2 * lead + 2 ||
+          _hw(Query(Uint8List.sublistView(q, lead)), fs, hi).$1 <= full.$1 + 0.1 * q.length;
+    }
+    var (d, locs) = on && !goBack ? forward : full;
     if (d == full.$1) locs = full.$2;
     (int, int) near(Loc loc) =>
         (math.max(math.max(loc.start! - pos, pos - 1 - loc.end), 0), loc.start! < pos ? 1 : 0); // reading on first
@@ -192,6 +200,62 @@ class Locator {
     final place = words(q, best.start!, best.end, within: within);
     place.maybe = ends.length > 1 ? [for (final e in ends.take(3)) e ?? -1] : const [];
     return place;
+  }
+
+  /// Edit distance of q against the best stretch of sounds [lo, hi) of the stream.
+  int distance(Uint8List q, int lo, int hi) => _hw(Query(q), lo, hi).$1;
+
+  /// The last sounds of q judged on their own against sounds [lo, hi) of the stream: for each place there (and before
+  /// its first sound), how well they fit the text ending at it: sounds matched minus sounds wrong (heard or of the
+  /// text), over as many of q's last sounds as fit best (0: none). hi - lo + 1 numbers. Where the reciter is now shows
+  /// in what they said last, whatever came before it in the phrase (words said again, the start of an ayah that begins
+  /// like another one).
+  Int32List ends(Uint8List q, int lo, int hi) {
+    final t = Uint8List.sublistView(s.stream, lo, hi);
+    final row = Int32List(t.length + 1);
+    for (var i = 0; i < q.length; i++) {
+      final c = q[i];
+      var diag = 0;
+      for (var j = 1; j < row.length; j++) {
+        final up = row[j];
+        var best = diag + (c == t[j - 1] ? 1 : -1);
+        if (up - 1 > best) best = up - 1;
+        if (row[j - 1] - 1 > best) best = row[j - 1] - 1;
+        row[j] = best > 0 ? best : 0;
+        diag = up;
+      }
+    }
+    return row;
+  }
+
+  /// How far q fits words w0..w1 from their start: (sounds of q, sounds of the words) where the fit is at its best
+  /// (sounds matched minus sounds wrong; the furthest such point). What q says after it is not these words.
+  (int, int) fitsUntil(Uint8List q, int w0, int w1) {
+    final t = Uint8List.sublistView(s.stream, s.wordStart[w0], s.wordStart[w1] + s.wordLen[w1]);
+    final row = Int32List(t.length + 1);
+    for (var j = 0; j < row.length; j++) {
+      row[j] = -j;
+    }
+    var best = 0, bi = 0, bj = 0;
+    for (var i = 1; i <= q.length; i++) {
+      final c = q[i - 1];
+      var diag = row[0];
+      row[0] = -i;
+      for (var j = 1; j < row.length; j++) {
+        final up = row[j];
+        var v = diag + (c == t[j - 1] ? 1 : -1);
+        if (up - 1 > v) v = up - 1;
+        if (row[j - 1] - 1 > v) v = row[j - 1] - 1;
+        row[j] = v;
+        diag = up;
+        if (v >= best) {
+          best = v;
+          bi = i;
+          bj = j;
+        }
+      }
+    }
+    return (bi, bj);
   }
 
   /// The words of w0..w1 that q leaves out, in runs of at least [skipSounds] sounds: words skipped. A word is left out
