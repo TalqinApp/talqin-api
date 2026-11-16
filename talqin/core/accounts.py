@@ -70,8 +70,8 @@ create table if not exists docs (
   data jsonb not null,
   updated timestamptz not null default now(),
   primary key (uid, kind));
--- deleted accounts: a sign-in from before the deletion no longer counts (its token stays valid up to an hour, and the
--- app's last requests with it would make the reader again, an account no one can sign in to)
+-- deleted accounts: a token made before the deletion no longer counts (it stays valid up to an hour, and the app's
+-- last requests with it would make the reader again, an account no one can sign in to)
 create table if not exists readers_gone (
   uid text primary key,
   at timestamptz not null default now());
@@ -150,15 +150,16 @@ def reader(authorization: str = Header(default="")):
 
 def seen(claims):
     """The reader came (a token's claims): noted, and the dashboard told when they are new or their name or email
-    changed. Their uid; ValueError when the account was deleted after this sign-in."""
+    changed. Their uid; ValueError when the account was deleted after this token was made (a token made after it
+    means the Google account is still there, signed in: the reader is kept anew, from nothing)."""
     uid, email, name = claims["sub"], claims.get("email"), claims.get("name")
     with pool.connection() as conn:
         if conn.execute("select email, name from readers where uid = %s", (uid,)).fetchone() == (email, name):
             conn.execute("update readers set seen = now() where uid = %s", (uid,))
         else:  # new, or a new name or email: the dashboard hears of it
             gone = conn.execute("select extract(epoch from at)::float8 from readers_gone where uid = %s", (uid,)).fetchone()
-            signed_in = claims.get("auth_time")
-            if gone and (not isinstance(signed_in, (int, float)) or signed_in <= gone[0]):
+            issued = claims.get("iat")
+            if gone and (not isinstance(issued, (int, float)) or issued <= gone[0]):
                 raise ValueError("the account was deleted")
             conn.execute("""insert into readers (uid, email, name) values (%s, %s, %s) on conflict (uid) do update
                             set email = excluded.email, name = excluded.name, seen = now()""", (uid, email, name))

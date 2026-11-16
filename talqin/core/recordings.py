@@ -26,8 +26,8 @@ meta: {"riwayah", "mode", "app", "tracking", "at", "device" (the install's id), 
 The cutting runs apart from the API, one recording at a time:   python -m talqin.core.recordings work
                                                                  python -m talqin.core.recordings report | retry
 Settings: RECORDINGS_DIR (where the audio is kept), TALQIN_STAFF_TOKEN (the dashboard's key: long and random),
-READER_PER_HOUR (60 recordings a reader sends in an hour), GUEST_SECONDS_HOUR (7200: the audio all guests send in an
-hour), MIN_FREE_GB (limits.py: no new recording below it).
+READER_PER_HOUR (60 recordings a reader sends in an hour), READER_SECONDS_DAY (43200: their audio in 24 hours),
+GUEST_SECONDS_HOUR (7200: the audio all guests send in an hour), MIN_FREE_GB (limits.py: no new recording below it).
 """
 import hmac
 import io
@@ -72,6 +72,9 @@ GUEST_PER_HOUR = 30  # recordings a guest's install may send in an hour
 GUEST_PER_HOUR_ADDRESS = 40  # ...and from one internet address, whatever installs it claims (in each API worker)
 GUEST_SECONDS_HOUR = int(os.environ.get("GUEST_SECONDS_HOUR", "7200"))  # all guests together: audio an hour
 READER_PER_HOUR = int(os.environ.get("READER_PER_HOUR", "60"))  # a signed-in reader's (the busiest real hour: 19)
+READER_SECONDS_DAY = int(os.environ.get("READER_SECONDS_DAY", str(12 * 3600)))  # ...and their audio in 24 hours
+MAX_META = 1000 * 1024  # bytes of a recording's meta: far above a real one (about 0.8 KB a piece, 2 KB with its
+                        # verdicts; a 12-minute part has 100 to 150 pieces). The form's own limit for a field is 1 MB.
 # beyond these: 429, and the app sends it again later; with the disk nearly full (limits.py): 503, the same
 
 SCHEMA = """
@@ -182,6 +185,8 @@ def _keep(rid, meta, audio, uid, device, check=None):
         if (row[0] != uid) if uid else (not row[2] or row[1] != device):
             raise HTTPException(409, "the id is taken")
         return {"kept": True}
+    if len(meta) > MAX_META:  # kept in the database, the feed and the dashboard: not megabytes of anything
+        raise HTTPException(413, "the meta is too big")
     limits.need_room(DIR)
     data = audio.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
@@ -192,7 +197,10 @@ def _keep(rid, meta, audio, uid, device, check=None):
         raise HTTPException(422, str(e))
     try:
         m = json.loads(meta)
+        json.dumps(m, allow_nan=False)  # numbers the database's JSON has no word for (1e999) are not JSON here
     except ValueError:
+        raise HTTPException(422, "meta is not JSON")
+    if "\x00" in meta or "\\u0000" in meta:  # nor can it keep this character
         raise HTTPException(422, "meta is not JSON")
     check_meta(m, seconds)
     publish = m.get("publish") is True
@@ -203,10 +211,16 @@ def _keep(rid, meta, audio, uid, device, check=None):
     tmp = path.with_suffix(f".{os.getpid()}.part")
     tmp.write_bytes(data)
     tmp.replace(path)
-    with accounts.pool.connection() as conn:
-        conn.execute("""insert into recordings (id, uid, device, guest, publish, seconds, meta)
-                        values (%s, %s, %s, %s, %s, %s, %s) on conflict (id) do nothing""",
-                     (rid, uid, device, uid is None, publish, seconds, Jsonb(m)))
+    try:
+        with accounts.pool.connection() as conn:
+            conn.execute("""insert into recordings (id, uid, device, guest, publish, seconds, meta)
+                            values (%s, %s, %s, %s, %s, %s, %s) on conflict (id) do nothing""",
+                         (rid, uid, device, uid is None, publish, seconds, Jsonb(m)))
+    except Exception:
+        # not kept in the database: its file must not stay either (no row, so no limit ever counted it, and
+        # nothing would ever remove it: 23 MB at each try, without end)
+        path.unlink(missing_ok=True)
+        raise
     return {"kept": True}
 
 
@@ -217,6 +231,10 @@ def put_recording(rid: str, meta: str = Form(...), audio: UploadFile = File(...)
                          (uid,)).fetchone()[0]
         if n >= READER_PER_HOUR:
             raise HTTPException(429, "too many recordings this hour")
+        day = conn.execute("""select coalesce(sum(seconds), 0) from recordings where uid = %s
+                              and created > now() - interval '24 hours'""", (uid,)).fetchone()[0]
+        if day >= READER_SECONDS_DAY:  # 60 an hour of 12 minutes each would be 12 hours of audio every hour
+            raise HTTPException(429, "too much audio today")
 
     return _keep(rid, meta, audio, uid, None, check)
 

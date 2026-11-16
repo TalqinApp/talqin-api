@@ -87,8 +87,14 @@ def keep(uid, data, sound):
     if not session and not mistake:
         raise HTTPException(422, "session or mistake")
     details = d.get("details") or {}
-    if not isinstance(details, (dict, list)) or len(json.dumps(details)) > MAX_DETAILS:
+    try:
+        too_big = not isinstance(details, (dict, list)) or len(json.dumps(details, allow_nan=False)) > MAX_DETAILS
+    except ValueError:  # a number JSON has no word for
+        too_big = True
+    if too_big:
         raise HTTPException(422, "details: too big")
+    if "\x00" in data or "\\u0000" in data:  # a character the database cannot keep
+        raise HTTPException(422, "data: word and reason")
     conf = d.get("conf") if isinstance(d.get("conf"), int) and 0 <= d.get("conf") <= 100 else None
     if sound is not None and len(sound) > MAX_AUDIO:
         raise HTTPException(413, "too long")

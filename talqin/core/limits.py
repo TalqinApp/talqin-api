@@ -1,9 +1,10 @@
 """Limits that keep one client from taking the server from the others: the size of a request (refused before it is
-read), recitations open at once (per worker, and from one internet address), audio sent faster than it is recited,
-and the free disk space left before a file is kept.
+read), requests a second from one internet address, recitations open at once (per worker, and from one address),
+audio sent faster than it is recited, and the free disk space left before a file is kept.
 
 Settings: TALQIN_MAX_SOCKETS (60 recitations open at once in a worker), TALQIN_MAX_SOCKETS_ADDRESS (10 from one
-address, in a worker), MIN_FREE_GB (5: below it, no new recording, report or clip is kept).
+address, in a worker), TALQIN_RATE (50 requests a second from one address, in a worker) and TALQIN_RATE_BURST (600 at
+once before that), MIN_FREE_GB (5: below it, no new recording, report or clip is kept).
 """
 import os
 import shutil
@@ -13,6 +14,8 @@ from pathlib import Path
 from fastapi import HTTPException
 
 MB = 1 << 20
+RATE = float(os.environ.get("TALQIN_RATE", "50"))  # requests a second from one address, in a worker...
+RATE_BURST = float(os.environ.get("TALQIN_RATE_BURST", "600"))  # ...after this many at once
 MAX_SOCKETS = int(os.environ.get("TALQIN_MAX_SOCKETS", "60"))
 MAX_SOCKETS_ADDRESS = int(os.environ.get("TALQIN_MAX_SOCKETS_ADDRESS", "10"))
 MIN_FREE = float(os.environ.get("MIN_FREE_GB", "5")) * 1e9
@@ -77,6 +80,50 @@ class BodyLimit:
                 raise
         if over and not started:
             await refuse(send, 413, b'{"detail":"too big"}')
+
+
+class Rate:
+    """Requests (and recitations opened) from one internet address: at most [rate] a second after [burst] at once,
+    in this worker; more are refused (429; a recitation: closed, 1013). An app makes a dozen as it opens and a few a
+    minute after; many readers may share an address (a mobile network), so the limit is far above one app's use: it
+    only keeps one source from taking the whole server. Not the staff's routes (they need the staff's key) nor
+    /health."""
+
+    def __init__(self, app, rate=None, burst=None, clock=time.monotonic):
+        self.app, self.clock = app, clock
+        self.rate = RATE if rate is None else rate
+        self.burst = RATE_BURST if burst is None else burst
+        self.buckets = {}  # address -> [requests it may still make now, when that was counted]
+
+    def allow(self, addr):
+        now = self.clock()
+        b = self.buckets.get(addr)
+        if b is None:
+            if len(self.buckets) > 20_000:  # let go of the addresses quiet long enough to have their full allowance
+                quiet = self.burst / self.rate
+                for a in [a for a, (_, t) in self.buckets.items() if now - t >= quiet]:
+                    del self.buckets[a]
+            b = self.buckets[addr] = [self.burst, now]
+        b[0] = min(self.burst, b[0] + (now - b[1]) * self.rate)
+        b[1] = now
+        if b[0] < 1:
+            return False
+        b[0] -= 1
+        return True
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        if scope["type"] not in ("http", "websocket") or path.startswith("/v1/staff/") or path == "/health":
+            return await self.app(scope, receive, send)
+        real = dict(scope.get("headers") or []).get(b"x-real-ip")
+        addr = real.decode("latin-1") if real else (scope.get("client") or ("",))[0]
+        if self.allow(addr):
+            return await self.app(scope, receive, send)
+        if scope["type"] == "websocket":
+            await receive()  # its websocket.connect
+            await send({"type": "websocket.close", "code": 1013})
+            return
+        await refuse(send, 429, b'{"detail":"too many requests: slower"}')
 
 
 async def refuse(send, status, body):

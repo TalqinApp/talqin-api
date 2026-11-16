@@ -4,8 +4,8 @@
 FROM python:3.11-slim
 
 WORKDIR /app
-COPY requirements-core.txt .
-RUN pip install --no-cache-dir -r requirements-core.txt
+COPY requirements-core.txt deploy/core-constraints.txt ./
+RUN pip install --no-cache-dir -r requirements-core.txt -c core-constraints.txt
 
 # The streaming model, the same files as the apps download (Hugging Face, tag v1.0), checked
 ADD --checksum=sha256:8aeb0712cb64b515b13698d83353a548273ce6ceee3bb836d61bc2dec0d2fcb9 \

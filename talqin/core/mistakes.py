@@ -16,6 +16,7 @@ import difflib
 import io
 import os
 import re
+import time
 from collections import Counter, deque
 from datetime import timedelta
 from pathlib import Path
@@ -188,8 +189,31 @@ def history(before: int = 0, uid: str = Depends(_needs("voice_history"))):
             "more": len(rows) == 100}
 
 
+_stats = {}  # a reader -> (when, what they had then, their statistics), in each API worker
+
+
 @router.get("/stats")
 def stats(uid: str = Depends(_needs("mistake_stats"))):
+    """Counted again only when the reader's mistakes or words checked changed: up to 5000 words are compared letter
+    by letter, not at each asking."""
+    with accounts.pool.connection() as conn:
+        had = conn.execute("""select (select count(*) from mistakes where uid = %s),
+                                     (select coalesce(max(id), 0) from mistakes where uid = %s),
+                                     (select coalesce(sum(words), 0) from usage where uid = %s
+                                      and day > now() - interval '91 days')""", (uid, uid, uid)).fetchone()
+    now = time.monotonic()
+    kept = _stats.get(uid)
+    if kept and kept[1] == had and now - kept[0] < 3600:
+        return kept[2]
+    if len(_stats) > 2000:
+        for u in [u for u, (t, *_) in _stats.items() if now - t >= 600]:
+            del _stats[u]
+    out = _stats_of(uid)
+    _stats[uid] = (now, had, out)
+    return out
+
+
+def _stats_of(uid):
     with accounts.pool.connection() as conn:
         words = conn.execute("""select word, count(*) from mistakes where uid = %s group by word order by count(*) desc,
                                 word limit 20""", (uid,)).fetchall()
@@ -226,4 +250,5 @@ def delete_all(uid: str = Depends(accounts.reader)):
     with accounts.pool.connection() as conn:
         n = conn.execute("delete from mistakes where uid = %s", (uid,)).rowcount
     _remove_folder(uid)
+    _stats.pop(uid, None)
     return {"deleted": n}

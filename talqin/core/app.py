@@ -28,10 +28,12 @@ import re
 import threading
 from contextlib import asynccontextmanager
 
+import psycopg
+
 from fastapi import FastAPI, Header, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from .. import config
 from ..riwayat import served
@@ -39,7 +41,7 @@ from ..stream import StreamModel
 from ..web import AUDIO, allowed, packed, pcm, send_packed
 from . import accounts, billing, devices, judge, limits, mistakes, plans, recordings, reports, staff
 from .hearing import recognizer
-from .session import FollowSession
+from .session import MAX_LATE, FollowSession
 from .sounds import Sounds, SoundsLocator
 
 FILES = "/v1/files/"  # the streaming model's files: never compressed, cached for good
@@ -138,7 +140,15 @@ def create_app():
             response.headers["Strict-Transport-Security"] = "max-age=31536000"
         return response
 
-    app.add_middleware(limits.BodyLimit, rules=BODIES)  # the outermost: before anything reads the body
+    @app.exception_handler(psycopg.DataError)
+    async def not_kept(request, exc):
+        # data the database has no place for (a character or a number it cannot keep): the sender's mistake (422),
+        # not the server's (500, with its traceback in the log at each try)
+        print(json.dumps({"refused": request.url.path, "why": str(exc)[:200]}), flush=True)
+        return JSONResponse({"detail": "not something the server can keep"}, status_code=422)
+
+    app.add_middleware(limits.BodyLimit, rules=BODIES)  # before anything reads the body
+    app.add_middleware(limits.Rate)  # the outermost: an address asking too fast is answered before anything else
 
     @app.get("/v1/config")
     def app_config():
@@ -204,17 +214,24 @@ def create_app():
 
             session = FollowSession(cores[rid], send)
             threading.Thread(target=session.run, daemon=True).start()
-            await route(socket, session.inbox, judge.Relay(rid, say, say_text), limits.Pace())
+            # an app's control messages: its place a few times a second at most (30 a second after 200 at once)
+            await route(socket, session.inbox, judge.Relay(rid, say, say_text), limits.Pace(),
+                        texts=limits.Pace(rate=30, burst=200))
         finally:
             sockets.give_back(addr)
 
     return app
 
 
-async def route(socket, inbox, relay, pace=None):
+MAX_TEXT = 64 * 1024  # a control message's size (the start message carries the sign-in: about 2 KB)
+
+
+async def route(socket, inbox, relay, pace=None, texts=None):
     """The app's messages, each to its recitation: the judge's (relay) for one that checks mistakes, else this
     server's follow session (its inbox: ("control", message), ("audio", float32 samples), then ("close", None)).
-    Audio faster than pace allows ends the connection (1008); a message that is not a JSON object is let go."""
+    Audio faster than pace allows ends the connection (1008), and so does more audio waiting to be followed than
+    MAX_LATE seconds (1013: the server is too busy); a message that is not a JSON object is let go. Control messages
+    bigger than MAX_TEXT, or more of them than texts allows (a Pace counting messages), end it too (1008)."""
     int16 = False
     try:
         while True:
@@ -227,9 +244,17 @@ async def route(socket, inbox, relay, pace=None):
                     break
                 if relay.on:
                     await relay.audio(msg["bytes"])
+                elif getattr(inbox, "late", 0) > MAX_LATE:  # this server cannot keep up: not kept without end
+                    await socket.close(code=1013)
+                    break
+                elif hasattr(inbox, "put_audio"):
+                    inbox.put_audio(pcm(msg["bytes"], int16))
                 else:
                     inbox.put(("audio", pcm(msg["bytes"], int16)))
             elif msg.get("text"):
+                if len(msg["text"]) > MAX_TEXT or (texts is not None and not texts.take(1)):
+                    await socket.close(code=1008)  # no app sends such messages: each is read and kept here
+                    break
                 try:
                     control = json.loads(msg["text"])
                 except ValueError:

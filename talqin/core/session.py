@@ -17,8 +17,33 @@ from .tracker import ALONE, SR, Tracker
 
 BLOCK = SR // 10  # 0.1 s, as the devices feed their tracker
 MAX_FOLLOW = int(os.environ.get("TALQIN_MAX_FOLLOW", "8"))  # followed at once in this worker: the CPU it may take
+MAX_LATE = float(os.environ.get("TALQIN_MAX_LATE", "90"))  # seconds of audio that may wait here to be followed
 _following = 0
 _lock = threading.Lock()
+
+
+class Inbox(queue.Queue):
+    """A follow session's messages. `late`: the seconds of audio waiting in it. A server too busy to keep up must
+    not keep audio without end (it is memory): past MAX_LATE the app's connection is ended (app.py's route)."""
+
+    def __init__(self):
+        super().__init__()
+        self.late = 0.0
+        self._count = threading.Lock()
+
+    def put_audio(self, samples):
+        with self._count:
+            self.late += len(samples) / SR
+        self.put(("audio", samples))
+
+    def took(self, samples):
+        with self._count:
+            self.late = max(0.0, self.late - len(samples) / SR)
+
+
+def word_of(w):
+    """A word's number from a message (start, seek), or None when it is not a number."""
+    return w if isinstance(w, int) and not isinstance(w, bool) else None
 
 
 def lesson(r, n_words):
@@ -31,7 +56,7 @@ def lesson(r, n_words):
 class FollowSession:
     def __init__(self, core, send):
         self.core, self.send = core, send
-        self.inbox = queue.Queue()  # ("audio", float32 array) / ("control", dict) / ("close", None)
+        self.inbox = Inbox()  # ("audio", float32 array) / ("control", dict) / ("close", None)
         self.tracker = Tracker(core.sounds, core.loc, core.sura, core.ayah)
         self.hearing = Hearing(core.recognizer, core.sounds)
         self.rest = np.zeros(0, np.float32)
@@ -47,10 +72,12 @@ class FollowSession:
                 self.handle(kind, data)
             except Exception:  # keep the session alive; the problem in the log, not to the client
                 traceback.print_exc()
+                self.off()  # this recitation ends: the same problem at each next sound would fill the log
                 self.send({"type": "error", "message": "server-error"})
 
     def handle(self, kind, data):
         if kind == "audio":
+            self.inbox.took(data)
             if not self.on:
                 return
             audio = np.concatenate([self.rest, data])
@@ -69,7 +96,7 @@ class FollowSession:
                 self.send({"type": "error", "message": "busy"})
                 return
             self.hearing.begin()
-            self.tracker.start(data.get("word"), ALONE, lesson(data.get("range"), self.core.sounds.n_words))
+            self.tracker.start(word_of(data.get("word")), ALONE, lesson(data.get("range"), self.core.sounds.n_words))
             self.rest = np.zeros(0, np.float32)
             self.send({"type": "started"})
         elif t == "stop":
@@ -85,7 +112,8 @@ class FollowSession:
             self.off()
             self.send({"type": "done"})
         elif t == "seek" and self.on:
-            self.tracker.at(data["word"])
+            if word_of(data.get("word")) is not None:
+                self.tracker.at(data["word"])
         elif t == "rest":  # the app's next recitation is the judge's (app.py): this one ends without a word
             self.off()
 

@@ -33,6 +33,7 @@ STAFF = os.environ.get("TALQIN_STAFF_TOKEN", "")
 RANK = {"pro": 0, "medium": 0, "basic": 1, "trial": 2}
 KEEP_S = 150  # audio kept while waiting in line, at most (the trial waits up to 2 minutes)
 KEEP_ITEMS = 6000  # ...and messages (an app sends about 10 a second: a client sending tiny ones is cut off there)
+KEEP_TEXT = 256 * 1024  # ...and the bytes of the control messages among them (each is a few dozen: big ones are not an app's)
 SR = 16000
 STATUS_S = 5  # the line's status, asked again at most this often
 FLUSH_S = 10  # what a recitation used is kept for the plan this often
@@ -121,6 +122,49 @@ def seconds(frame, int16):
     return len(frame) / (2 if int16 else 4) / SR
 
 
+# What an app tells the judge (docs/protocol.md), and nothing else: the judge is ours, inside, written for our own
+# pages; whoever may check (anyone, while the launch's plan is free) would otherwise write to it as they please.
+MAX_WORD = 1_000_000
+SAID = ("mistakes-unavailable", "busy", "server-error")  # the errors an app knows; the judge's own words stay here
+
+
+def a_word(v):
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v < MAX_WORD
+
+
+def a_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) < 1e9
+
+
+def clean_start(start):
+    """The judge's start message from the app's: the protocol's fields, each of its kind."""
+    out = {"type": "start", "check": True, "source": "file" if start.get("source") == "file" else "mic",
+           "word": start["word"] if a_word(start.get("word")) else None}
+    if start.get("tracker") == "device":
+        out["tracker"] = "device"
+    if start.get("audio") == "int16":
+        out["audio"] = "int16"
+    r = start.get("range")
+    if isinstance(r, list) and len(r) == 2 and a_word(r[0]) and a_word(r[1]) and r[0] <= r[1]:
+        out["range"] = r
+    return out
+
+
+def clean_control(msg):
+    """A control message for the judge, or None when it is none of the protocol's."""
+    t = msg.get("type")
+    if t == "stop":
+        return {"type": "stop"}
+    if t == "seek" and a_word(msg.get("word")):
+        return {"type": "seek", "word": msg["word"]}
+    if t == "place" and a_number(msg.get("t")) and a_word(msg.get("w0")) and a_word(msg.get("w1")):
+        return {"type": "place", "t": msg["t"], "w0": msg["w0"], "w1": msg["w1"],
+                **({"found": True} if msg.get("found") is True else {})}
+    if t == "tracker" and msg.get("device") is False:
+        return {"type": "tracker", "device": False}
+    return None
+
+
 class Relay:
     """The checking recitations of one app WebSocket, one at a time. say(dict) and say_text(str) send to the app."""
 
@@ -134,7 +178,12 @@ class Relay:
         app was told why not) or "no" (for the follow session, as before: it answers "mistakes-unavailable")."""
         if not LINE:
             return "no"
-        who = await may_check(start)
+        try:
+            who = await may_check(start)
+        except Exception as ex:  # the database away, a start message of no sense: not judged, said plainly
+            log(error=f"may_check: {ex!r}"[:200])
+            await self.say({"type": "following", "why": "down"})
+            return "answered"
         if who == "app":
             return "no"
         if not isinstance(who, Who):
@@ -144,9 +193,9 @@ class Relay:
             await self.say({"type": "following", "why": "limit", "resets": who.resets})
             return "answered"
         self.who = who
-        self.start = {k: v for k, v in start.items() if k not in ("test", "auth", "app", "phone", "install")}
+        self.start = clean_start(start)
         self.int16 = start.get("audio") == "int16"
-        self.kept, self.kept_s = [], 0.0  # what came while waiting for a place
+        self.kept, self.kept_s, self.kept_text = [], 0.0, 0  # what came while waiting for a place
         self.judge = None
         self.sent_s, self.words, self.waited, self.result = 0.0, 0, 0.0, "left"
         self.kept_words, self.kept_sent_s, self.kept_at = 0, 0.0, time.monotonic()  # what was kept for the plan
@@ -170,12 +219,14 @@ class Relay:
         await self.to_judge(frame, s)
 
     async def control(self, msg):
-        if not self.on:
+        msg = clean_control(msg) if self.on else None
+        if msg is None:
             return
         text = json.dumps(msg)
         if self.judge is None:
-            if len(self.kept) < KEEP_ITEMS:
+            if len(self.kept) < KEEP_ITEMS and self.kept_text + len(text) <= KEEP_TEXT:
                 self.kept.append(text)
+                self.kept_text += len(text)
         else:
             await self.to_judge(text, 0)
 
@@ -250,8 +301,11 @@ class Relay:
                 if not isinstance(text, str):
                     continue
                 m = json.loads(text)
-                await self.say_text(text)
                 kind = m.get("type")
+                if kind == "error" and m.get("message") not in SAID:  # the judge's own trouble, in its own words
+                    log(error=f"judge: {str(m.get('message'))[:200]}")
+                    text = '{"type": "error", "message": "server-error"}'
+                await self.say_text(text)
                 if kind == "piece":
                     self.words += len(m.get("words") or [])
                     if self.clips is not None:

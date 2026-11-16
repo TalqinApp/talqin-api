@@ -231,7 +231,7 @@ def spend(uid, words, seconds, at=None):
 
 def start_trial(conn, uid, phone):
     """The trial starts now, unless this phone already had one for another account. True when it started."""
-    phone = (phone or "")[:128] or None
+    phone = phone[:128] if isinstance(phone, str) and phone else None  # the app's hash of the phone's id
     if phone and conn.execute("select 1 from trials where phone = %s and uid <> %s limit 1", (phone, uid)).fetchone():
         return False
     return conn.execute("insert into trials (uid, phone) values (%s, %s) on conflict (uid) do nothing",

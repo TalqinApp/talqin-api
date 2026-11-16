@@ -3,4 +3,5 @@
 !talqin
 !data/*/core
 !requirements-core.txt
+!deploy/core-constraints.txt
 **/__pycache__

@@ -235,13 +235,22 @@ def test_pace():
 
 def test_waiting_in_line_keeps_only_so_much():
     r = judge.Relay("warsh", None, None)
-    r.on, r.judge, r.kept, r.kept_s, r.int16 = True, None, [], 0.0, True
+    r.on, r.judge, r.kept, r.kept_s, r.kept_text, r.int16 = True, None, [], 0.0, 0, True
 
     async def go():
         for _ in range(judge.KEEP_ITEMS + 500):
             await r.control({"type": "seek", "word": 1})
         assert len(r.kept) == judge.KEEP_ITEMS
-        r.kept, r.kept_s = [], 0.0
+        r.kept, r.kept_s, r.kept_text = [], 0.0, 0
+        # messages that are none of the protocol's are not kept at all (6000 of 1 MB each were: 6 GB of memory)
+        for _ in range(50):
+            await r.control({"type": "seek", "word": 1, "junk": "x" * 60_000})
+            await r.control({"type": "anything", "junk": "x" * 60_000})
+        assert sum(len(x) for x in r.kept) < 2000 and r.kept_text == sum(len(x) for x in r.kept)
+        r.kept, r.kept_s, r.kept_text = [], 0.0, judge.KEEP_TEXT - 10  # ...and the protocol's own, only so many bytes
+        await r.control({"type": "seek", "word": 1})
+        assert r.kept == []
+        r.kept, r.kept_s, r.kept_text = [], 0.0, 0
         for _ in range(judge.KEEP_ITEMS + 500):
             await r.audio(b"\0\0")  # a sample at a time
         assert len(r.kept) == judge.KEEP_ITEMS
@@ -253,6 +262,61 @@ def test_waiting_in_line_keeps_only_so_much():
     asyncio.run(go())
 
 
+def test_only_the_protocols_messages_reach_the_judge():
+    # the judge is ours, inside, written for our own pages: whoever may check must not write to it as they please
+    start = judge.clean_start({"type": "start", "check": "yes", "source": "/etc/passwd", "word": "x", "tracker": 7,
+                               "audio": "int16", "range": [5, 2], "auth": "token", "debug": True, "dump": "/tmp/x"})
+    assert start == {"type": "start", "check": True, "source": "mic", "word": None, "audio": "int16"}
+    app = {"type": "start", "source": "mic", "word": 12, "check": True, "tracker": "device", "audio": "int16",
+           "range": [10, 40], "auth": "token", "app": "1.3.2", "phone": "abc"}
+    assert judge.clean_start(app) == {"type": "start", "check": True, "source": "mic", "word": 12, "tracker": "device",
+                                      "audio": "int16", "range": [10, 40]}
+    ok = [{"type": "stop"}, {"type": "seek", "word": 3}, {"type": "tracker", "device": False},
+          {"type": "place", "t": 1.5, "w0": 3, "w1": 5}, {"type": "place", "t": 2, "w0": 3, "w1": 5, "found": True}]
+    assert [judge.clean_control(m) for m in ok] == ok
+    assert judge.clean_control({"type": "stop", "junk": "x" * 1000}) == {"type": "stop"}
+    for bad in ({"type": "seek"}, {"type": "seek", "word": -1}, {"type": "seek", "word": "3"}, {"type": "seek", "word": True},
+                {"type": "seek", "word": 10 ** 12}, {"type": "place", "t": "now", "w0": 1, "w1": 2},
+                {"type": "place", "t": float("nan"), "w0": 1, "w1": 2}, {"type": "place", "t": 1, "w0": [1], "w1": 2},
+                {"type": "tracker", "device": True}, {"type": "start"}, {"type": "eval", "code": "x"}, {}):
+        assert judge.clean_control(bad) is None, bad
+
+
+def test_control_messages_too_big_or_too_many_end_the_connection():
+    # each is read (JSON) and kept in memory here; audio was paced, they were not
+    def connect(texts):
+        app = FastAPI()
+
+        @app.websocket("/r")
+        async def r(socket: WebSocket):
+            await socket.accept()
+            await core_app.route(socket, queue.Queue(), judge.Relay("warsh", None, None), limits.Pace(), texts=texts)
+
+        return TestClient(app).websocket_connect("/r")
+
+    with connect(limits.Pace(rate=30, burst=200)) as ws:
+        ws.send_text(json.dumps({"type": "seek", "word": 1}))  # an app's own: fine
+        ws.send_text(json.dumps({"type": "start", "junk": "x" * core_app.MAX_TEXT}))
+        with pytest.raises(WebSocketDisconnect) as e:
+            ws.receive_text()
+        assert e.value.code == 1008
+    with connect(limits.Pace(rate=1, burst=5)) as ws:
+        for _ in range(7):
+            ws.send_text(json.dumps({"type": "seek", "word": 1}))
+        with pytest.raises(WebSocketDisconnect) as e:
+            ws.receive_text()
+        assert e.value.code == 1008
+
+
+def test_a_phone_id_that_is_not_text_starts_no_error(api):
+    from . import plans
+    with accounts.pool.connection() as conn:
+        conn.execute("insert into readers (uid) values ('p1'), ('p2'), ('p3') on conflict do nothing")
+        for uid, phone in (("p1", ["a"]), ("p2", {"a": 1}), ("p3", 12345)):
+            assert plans.start_trial(conn, uid, phone) is True  # as a phone that said nothing
+        assert conn.execute("select count(*) from trials where phone is not null").fetchone()[0] == 0
+
+
 def test_so_many_followed_here_at_once(monkeypatch):
     from . import session as follow
     monkeypatch.setattr(follow, "MAX_FOLLOW", 1)
@@ -260,7 +324,7 @@ def test_so_many_followed_here_at_once(monkeypatch):
 
     def made(sent):  # a follow session without the model: what it does at start, rest and close
         s = FollowSession.__new__(FollowSession)
-        s.on, s.send, s.inbox = False, sent.append, queue.Queue()
+        s.on, s.send, s.inbox = False, sent.append, follow.Inbox()
         s.hearing = type("Hearing", (), {"begin": lambda self: None})()
         s.tracker = type("Tracker", (), {"start": lambda self, *a: None})()
         s.core = type("Core", (), {"sounds": type("Sounds", (), {"n_words": 10})()})()
@@ -279,9 +343,82 @@ def test_so_many_followed_here_at_once(monkeypatch):
     assert follow._following == 0
 
 
-def test_errors_tell_the_client_nothing_of_the_server():
+def followed(monkeypatch, sent, tracker):
+    """A follow session without the model, with this tracker."""
+    from . import session as follow
+    monkeypatch.setattr(follow, "_following", 0)
     s = FollowSession.__new__(FollowSession)
-    s.inbox, sent, s.on = queue.Queue(), [], False
+    s.on, s.send, s.inbox, s.rest = False, sent.append, follow.Inbox(), __import__("numpy").zeros(0, "float32")
+    s.hearing = type("Hearing", (), {"begin": lambda self: None, "feed": lambda self, pcm: [], "fed_s": 0.0,
+                                     "segment_tokens": []})()
+    s.tracker = tracker
+    s.core = type("Core", (), {"sounds": type("Sounds", (), {"n_words": 10})()})()
+    return s
+
+
+def test_a_place_that_is_not_a_number_is_no_place(monkeypatch):
+    # {"type": "start", "word": "x"} raised inside the tracker with the recitation already begun
+    places = []
+    tracker = type("Tracker", (), {"start": lambda self, word, *a: places.append(word),
+                                   "at": lambda self, word: places.append(word)})()
+    sent = []
+    s = followed(monkeypatch, sent, tracker)
+    for word in ("x", True, 1.5, [3], {"w": 1}, None, 7):
+        s.handle("control", {"type": "start", "word": word})
+    for word in ("x", None, [1], 4):
+        s.handle("control", {"type": "seek", "word": word})
+    s.handle("control", {"type": "seek"})
+    assert places == [None, None, None, None, None, None, 7, 4]
+    assert all(m == {"type": "started"} for m in sent)
+
+
+def test_a_problem_ends_the_recitation_and_is_logged_once(monkeypatch, capsys):
+    # the same error at each next sound (ten a second, each with its traceback) would fill the log
+    import numpy as np
+    from . import session as follow
+
+    def update(self, *a):
+        raise RuntimeError("inside the tracker")
+
+    sent = []
+    s = followed(monkeypatch, sent, type("Tracker", (), {"start": lambda self, *a: None, "update": update})())
+    s.inbox.put(("control", {"type": "start"}))
+    for _ in range(30):
+        s.inbox.put_audio(np.zeros(1600, np.float32))
+    s.inbox.put(("close", None))
+    s.run()
+    assert sent == [{"type": "started"}, {"type": "error", "message": "server-error"}]
+    assert capsys.readouterr().err.count("Traceback") == 1
+    assert not s.on and follow._following == 0 and s.inbox.late == 0
+
+
+def test_audio_the_server_cannot_keep_up_with_is_not_kept_without_end(monkeypatch):
+    # nothing reads this inbox (a server too busy): the audio waiting in it is memory, 1.5 MB a second from the
+    # sockets one address may open
+    from . import session as follow
+    monkeypatch.setattr(core_app, "MAX_LATE", 3)
+    inbox = follow.Inbox()
+    app = FastAPI()
+
+    @app.websocket("/r")
+    async def r(socket: WebSocket):
+        await socket.accept()
+        await core_app.route(socket, inbox, judge.Relay("warsh", None, None), limits.Pace(rate=100, burst=1000))
+
+    with TestClient(app).websocket_connect("/r") as ws:
+        ws.send_text(json.dumps({"type": "start", "audio": "int16"}))
+        for _ in range(8):
+            ws.send_bytes(SECOND)
+        with pytest.raises(WebSocketDisconnect) as e:
+            ws.receive_text()
+        assert e.value.code == 1013
+    assert 3 < inbox.late <= 4
+
+
+def test_errors_tell_the_client_nothing_of_the_server():
+    from . import session as follow
+    s = FollowSession.__new__(FollowSession)
+    s.inbox, sent, s.on = follow.Inbox(), [], False
     s.send = sent.append
 
     def boom(kind, data):
@@ -394,6 +531,113 @@ def test_uploads_that_would_fill_the_disk(api, monkeypatch):
     for n in range(2):
         assert put(api, rid(100 + n), seconds=12, device=f"{n + 1:032x}", address=f"198.51.100.{n + 2}").status_code == 200
     assert put(api, rid(200), seconds=12, device="f" * 32, address="203.0.113.5").status_code == 429
+
+
+def test_a_readers_audio_in_a_day_and_a_meta_of_megabytes(api, monkeypatch):
+    # 60 recordings an hour of 12 minutes each were 12 hours of audio every hour, from each account
+    monkeypatch.setattr(recordings, "READER_SECONDS_DAY", 20)
+    assert put(api, rid(300), seconds=12, uid="d").status_code == 200
+    assert put(api, rid(301), seconds=12, uid="d").status_code == 200  # 12 s so far: under the day's 20
+    assert put(api, rid(302), seconds=1, uid="d").status_code == 429
+    assert put(api, rid(303), seconds=1, uid="e").status_code == 200  # another reader's day is their own
+    # the meta is kept in the database, the feed and the dashboard: megabytes of anything in it were kept thrice
+    big = json.dumps({**json.loads(META), "junk": "x" * (recordings.MAX_META + 10)})
+    r = api.put(f"/v1/me/recordings/{rid(304)}", headers=as_("e"), data={"meta": big},
+                files={"audio": ("r.wav", wav(1.0), "audio/wav")})
+    assert r.status_code == 413
+    with accounts.pool.connection() as conn:
+        assert conn.execute("select count(*) from recordings where id = %s", (rid(304),)).fetchone()[0] == 0
+
+
+def test_a_recording_the_database_refuses_leaves_no_file(api, monkeypatch):
+    # its file was written, then the database refused its meta (a character or a number it cannot keep): no row, so
+    # no limit ever counted it and nothing ever removed it. 23 MB at each try, without end.
+    audio = {"audio": ("r.wav", wav(1.0), "audio/wav")}
+    for n, extra in enumerate(('"note": "a\\u0000b"', '"at": 1e999', '"x": NaN')):
+        meta = '{"riwayah": "warsh", "pieces": [], ' + extra + "}"
+        r = api.put(f"/v1/me/recordings/{rid(400 + n)}", headers=as_("f"), data={"meta": meta}, files=audio)
+        assert r.status_code == 422, extra
+    # and should the database refuse for another reason, the file goes too
+    def refuse(*a, **k):
+        raise RuntimeError("the database is away")
+
+    real = accounts.pool.connection
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 2:  # the second use in _keep: the insert
+            refuse()
+        return real()
+
+    monkeypatch.setattr(accounts.pool, "connection", flaky)
+    calls.clear()
+    with pytest.raises(RuntimeError):
+        recordings._keep(rid(410), META, type("Up", (), {"file": io.BytesIO(wav(1.0))})(), "f", None)
+    monkeypatch.setattr(accounts.pool, "connection", real)
+    assert not list((recordings.DIR / "incoming").glob("*")) if (recordings.DIR / "incoming").exists() else True
+    with accounts.pool.connection() as conn:
+        assert conn.execute("select count(*) from recordings where uid = 'f'").fetchone()[0] == 0
+
+
+def test_data_the_database_cannot_keep_is_the_senders_mistake(api):
+    # a character PostgreSQL has no place for, in any field: 422, not a server error with its traceback each time
+    r = api.put("/v1/devices/" + "d" * 32, json={"platform": "android", "model": "a\x00b"})
+    assert r.status_code == 422
+    give("g", "pro")
+    r = api.put("/v1/me/docs/bookmarks", headers={**as_("g"), "X-Talqin-App": "1.3.2"},
+                json={"version": 0, "data": {"marks": ["a\x00b"]}})
+    assert r.status_code == 422
+
+
+def test_requests_without_end_from_one_address(monkeypatch):
+    t = [0.0]
+    answered = []
+
+    async def inner(scope, receive, send):
+        answered.append(scope["path"])
+
+    rate = limits.Rate(inner, rate=10, burst=20, clock=lambda: t[0])
+
+    async def ask(path="/v1/plans", addr=b"198.51.100.7", kind="http"):
+        sent = []
+
+        async def send(m):
+            sent.append(m)
+
+        async def receive():
+            return {"type": "websocket.connect"}
+
+        await rate({"type": kind, "path": path, "headers": [(b"x-real-ip", addr)]}, receive, send)
+        return sent
+
+    async def go():
+        for _ in range(20):
+            assert await ask() == []
+        refused = await ask()
+        assert refused[0]["status"] == 429 and len(answered) == 20
+        assert (await ask(kind="websocket"))[0] == {"type": "websocket.close", "code": 1013}
+        assert await ask(addr=b"203.0.113.9") == []  # another address: answered
+        assert await ask("/v1/staff/feed") == [] and await ask("/health") == []  # the staff's key guards these
+        t[0] = 1.0  # a second later: ten more
+        for _ in range(10):
+            assert await ask() == []
+        assert (await ask())[0]["status"] == 429
+
+    asyncio.run(go())
+
+
+def test_the_judges_own_words_stay_inside(setup):
+    # the judge tells its errors in full (for our own pages): an app is told only that there was one
+    b, client, _ = setup()
+    b.trouble = "KeyError('/app/talqin/session.py line 151')"
+    with client.websocket_connect("/v1/riwayat/warsh/recite") as ws:
+        ws.send_text(json.dumps(start("pro", who="u9")))
+        assert until(ws, "error")[-1] == {"type": "error", "message": "server-error"}
+    b.trouble = "busy"  # an error the apps know: as it is
+    with client.websocket_connect("/v1/riwayat/warsh/recite") as ws:
+        ws.send_text(json.dumps(start("pro", who="u9")))
+        assert until(ws, "error")[-1] == {"type": "error", "message": "busy"}
 
 
 def test_nothing_kept_when_the_disk_is_nearly_full(api, monkeypatch):

@@ -31,7 +31,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from . import accounts
-from .plans import DZ, PAID, iso, now, plan_of
+from .plans import DZ, ORDER, PAID, iso, now, plan_of
 from .recordings import staff
 
 router = APIRouter(prefix="/v1/staff", dependencies=[Depends(staff)])
@@ -209,13 +209,17 @@ def trial_reset(uid: str, who: str = Depends(by)):
 @router.get("/plans")
 def running_plans():
     with accounts.pool.connection() as conn:
-        rows = conn.execute("""select distinct on (g.uid) g.uid, r.email, r.name from plan_grants g
+        rows = conn.execute("""select g.uid, r.email, r.name, g.plan, least(g.ended, g.ends) from plan_grants g
                                left join readers r on r.uid = g.uid
-                               where g.starts <= now() and now() < least(g.ended, g.ends) order by g.uid""").fetchall()
-        out = []
-        for uid, email, name in rows:
-            p = plan_of(conn, uid)
-            out.append({"uid": uid, "email": email, "name": name, "plan": p.name, "ends": iso(p.ends)})
+                               where g.starts <= now() and now() < least(g.ended, g.ends)""").fetchall()
+    # each reader's best plan running, as plan_of says it, from the one query (with the launch's free plan the
+    # readers are thousands: a plan_of each was five queries each, at every opening of the dashboard's page)
+    best = {}
+    for uid, email, name, plan, ends in rows:
+        b = best.get(uid)
+        if plan in ORDER and (b is None or ORDER[plan] > ORDER[b[3]] or (plan == b[3] and ends > b[4])):
+            best[uid] = (uid, email, name, plan, ends)
+    out = [{"uid": u, "email": e, "name": n, "plan": p, "ends": iso(t)} for u, e, n, p, t in best.values()]
     return {"readers": sorted(out, key=lambda r: (r["plan"], r["email"] or ""))}
 
 

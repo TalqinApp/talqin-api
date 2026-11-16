@@ -33,6 +33,7 @@ class Back:
         threading.Thread(target=self.loop.run_forever, daemon=True).start()
         self.judged = []  # per judge connection: {"start", "seconds", "controls", "order"}
         self.drop = False  # the judge goes away after "started"
+        self.trouble = None  # an error the judge tells after "started", in its own words
 
     def run(self, coro):
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(10)
@@ -58,6 +59,8 @@ class Back:
             if c["type"] == "start":
                 got["start"] = c
                 await ws.send(json.dumps({"type": "started"}))
+                if self.trouble:
+                    await ws.send(json.dumps({"type": "error", "message": self.trouble}))
                 if self.drop:
                     await ws.close()
                     return
