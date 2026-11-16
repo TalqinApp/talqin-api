@@ -2,7 +2,7 @@
 
 Verdicts: ok, tashkeel (only vowels or shadda differ), letter, missing (nothing heard for the word), unsure
 (a tashkeel/letter difference heard with low confidence, or a word that is right only if the reciter stopped at
-a Mushaf stop sign where no pause was heard), plus extra words between words.
+a Mushaf stop sign where neither a pause nor the stop's own sounds were heard), plus extra words between words.
 A word is ok if it sounds like ANY correct form of it (quran.forms: waqf/wasl at the edges and at the
 reciter's stops, basmala joined, the riwayah's khilaf options). A flagged word also gets every correct way of saying it.
 """
@@ -14,9 +14,13 @@ import edlib
 from .quran import VOWELS
 
 UNSURE = 80  # % confidence under which a difference is only "unsure" (about half of the false alarms fall under it)
-GAP_S = 0.25  # a word's last sound and the next word's first one this far apart: the reciter stopped there, however
-# short the silence (a breath or the room's echo fills it for the pause detector) ...
-GAP_LONG_S = 0.6  # ... or this far when the last sound is a long vowel (it is held)
+GAP_S = 0.25  # two sounds this far apart: the reciter stopped between them, however short the silence (a breath or
+# the room's echo fills it for the pause detector). Not after a long vowel (a madd is held up to a second) nor
+# before a doubled sound (a shadda and its ghunna are held too) ...
+GAP_NASAL_S = 0.6  # ... and only this far apart after ن or م (held before the next letter: ikhfa, idgham)
+HELD_S = 0.5  # two sounds of a word this far apart with the long vowel between them unwritten: it was held (a long
+# madd, ءَآنذَرْتَهُمْ: the model writes nothing while a vowel goes on and on), not left out
+SHORT = ("a", "i", "u")
 EXTRA = 3  # sounds between two words from which they are an extra word, not a slip of a neighbour
 LETTER = {"b": "ب", "t": "ت", "θ": "ث", "ʒ": "ج", "ħ": "ح", "x": "خ", "d": "د", "ð": "ذ", "r": "ر", "z": "ز",
           "s": "س", "ʃ": "ش", "sˤ": "ص", "dˤ": "ض", "tˤ": "ط", "ðˤ": "ظ", "ʕ": "ع", "ɣ": "غ", "f": "ف", "q": "ق",
@@ -93,8 +97,9 @@ def kind_of(exp, got):
 
 def check(quran, heard, conf, times, w0, forms, t_end, maybe=()):
     """Verdicts for the words w0.. of `forms` (quran.forms), heard as tokens with confidences and times.
-    maybe: [(s, forms with a stop after word s)] for Mushaf stop signs where no pause was heard: a word that is
-    right only with such a stop is "unsure", with a note, instead of a mistake.
+    maybe: [(s, forms with a stop after word s)] for Mushaf stop signs where no pause was heard: the two words around
+    one both said as with a stop there are right (the stop is heard in the words themselves); only one of them, it
+    is "unsure", with a note.
     Returns (words, extras): one dict per word {w, v, t0, t1 (+ kind, exp, got, conf, why if flagged)}
     and {after, got, t0, t1} for every extra word (after = the word before it)."""
     hyp = quran.encode(heard)
@@ -132,6 +137,13 @@ def check(quran, heard, conf, times, w0, forms, t_end, maybe=()):
                 if tuple(f[k]) not in ok[k]:
                     if_stop[k].setdefault(tuple(f[k]), s)
 
+    for k in range(n):  # the basmala read on into the surah keeps its last kasra (اِ۬لرَّحِيمِ أَلَٓمِّٓ): right too
+        w = w0 + k
+        if quran.ayah[w] == 0 and w + 1 < len(quran.ayah) and quran.ayah[w + 1] != 0:
+            joined = tuple(ok[k][0]) + ("i",)
+            if joined not in ok[k]:
+                ok[k].append(joined)
+
     def fits(k, toks):
         return tuple(toks) in ok[k] or tuple(toks) in if_stop[k]
 
@@ -144,6 +156,10 @@ def check(quran, heard, conf, times, w0, forms, t_end, maybe=()):
             got[k] += idx
         elif after is not None and fits(k + 1, toks + after):
             got[k + 1] = idx + got[k + 1]
+        elif (len(idx) == 1 and toks[0] in SHORT and conf[idx[0]] < UNSURE and (before is None or fits(k, before))
+              and (after is None or fits(k + 1, after))):
+            continue  # one short vowel the model is not sure of, between two words that are right without it: the
+            # voice let go at a breath or a short stop (اَ۬لْمُتَّقِينَ | اَ۬لذِينَ), not a sound of the recitation
         elif len(idx) >= EXTRA or before is None and after is None:
             extras.append({"after": w0 + k, "got": to_arabic(toks), "t0": times[idx[0]], "t1": times[idx[-1]] + 0.3})
         elif before is not None and (after is None or toks[0] != "ʔ"):  # a hamza starts the next word (no naql)
@@ -162,6 +178,31 @@ def check(quran, heard, conf, times, w0, forms, t_end, maybe=()):
             got[k + 1] = got[k][-1:] + got[k + 1]
         elif (a + b[:1], b) in pairs[k]:
             got[k] = got[k] + got[k + 1][:1]
+    for k in range(n):
+        # a word's last short vowel written twice (يَشْعُرُونَ heard n a a before a breath): said once, let go slowly
+        h = [heard[i] for i in got[k]]
+        if len(h) >= 2 and h[-1] == h[-2] and h[-1] in SHORT and not fits(k, h) and fits(k, h[:-1]):
+            got[k] = got[k][:-1]
+
+    def held(k, h):
+        """h is a correct form of word k but for one long vowel inside it, unwritten where its neighbours were heard
+        HELD_S apart or more: held, not left out."""
+        for e in ok[k]:
+            if len(e) != len(h) + 1:
+                continue
+            for p in range(1, len(h)):
+                if e[p] in LONG and list(e[:p]) + list(e[p + 1:]) == h \
+                        and times[got[k][p]] - times[got[k][p - 1]] >= HELD_S:
+                    return True
+        return False
+
+    stop_pairs = {st: {(tuple(f[st - w0]), tuple(f[st + 1 - w0])) for f in fs} for st, fs in maybe}
+
+    def stopped_at(st):
+        """The words around the stop sign after word st were both said as with a stop there."""
+        a, b = st - w0, st + 1 - w0
+        return (tuple(heard[i] for i in got[a]), tuple(heard[i] for i in got[b])) in stop_pairs[st]
+
     starts = [times[g[0]] if g else None for g in got]
     words = []
     for k in range(n):
@@ -171,9 +212,14 @@ def check(quran, heard, conf, times, w0, forms, t_end, maybe=()):
         word = {"w": w0 + k, "v": "ok", "t0": t0, "t1": t1}
         if got[k]:
             word["_heard"] = list(got[k])  # for stops_of: which of the heard sounds are this word's
-        if tuple(h) in if_stop[k]:
+        if tuple(h) in if_stop[k] and stopped_at(if_stop[k][tuple(h)]):
+            pass  # the word before a Mushaf stop sign said as at a stop and the one after it as after one: the stop
+            # is heard in the two words themselves, however short its silence
+        elif tuple(h) in if_stop[k]:  # only one of the two: right if they stopped there, and no stop was heard
             word.update(v="unsure", kind="unsure", exp=to_arabic(h), got=to_arabic(h),
                         conf=min((conf[i] for i in got[k]), default=100), why=stop_note(quran, w0 + k, if_stop[k][tuple(h)]))
+        elif tuple(h) not in ok[k] and held(k, h):
+            pass  # a long vowel held
         elif tuple(h) not in ok[k]:
             exp = min(ok[k], key=lambda e: edlib.align(quran.encode(h), quran.encode(e))["editDistance"] if h else len(e))
             kind = "missing" if not h else kind_of(list(exp), h)
@@ -200,7 +246,9 @@ def stops_of(words, silences, w0, w1, heard=(), times=()):
     owner = {i: x for x in words for i in x.get("_heard", ())}
     for i in range(len(times) - 1):
         x = owner.get(i)
-        if x is None or times[i + 1] - times[i] < (GAP_LONG_S if heard[i].endswith(":") else GAP_S):
+        if x is None or heard[i].endswith(":") or base(heard[i + 1]) != heard[i + 1]:
+            continue
+        if times[i + 1] - times[i] < (GAP_NASAL_S if base(heard[i]) in ("n", "m") else GAP_S):
             continue
         if x["w"] < w1:
             out.add(x["w"])
@@ -212,7 +260,7 @@ def stops_of(words, silences, w0, w1, heard=(), times=()):
 def verdicts(quran, heard, conf, times, w0, w1, silences, t_end):
     """A piece's verdicts as the app shows them: checked with the reciter's stops (the piece's short inner silences);
     then, if a word next to a Mushaf stop sign is flagged where no pause was heard, again with that stop allowed (a
-    word right only with it becomes "unsure"). Flagged words get every correct way of saying them ("ways")."""
+    word said as at that stop is right). Flagged words get every correct way of saying them ("ways")."""
     words, extras = check(quran, heard, conf, times, w0, quran.forms(w0, w1), t_end)
     stops = stops_of(words, silences, w0, w1, heard, times)
     if stops:

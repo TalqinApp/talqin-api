@@ -81,25 +81,70 @@ def following(engine):
 def missed_stop(engine):
     """«اَ۬لسُّفَهَآءُۖ اَ۬لَآ» (Al-Baqara 12, a Mushaf stop sign; no audio: the expected sounds stand for what was heard).
     Read on, Warsh says «وَلَا»; after a stop there, «ءَلَا». Said with a stop the pause detector missed, the two hamzas
-    heard as one: both words are only "unsure", with a note, and the popup lists both ways."""
+    heard as one: both words are right (the stop is heard in the words themselves). Read on with the hamza kept
+    («اَ۬لسُّفَهَآءُ ءَلَا»), the second word is flagged."""
     Q = engine.quran
     ws = [w for w in range(len(Q.ref)) if Q.sura[w] == 2 and Q.ayah[w] == 12]
     w0, w1 = ws[0], ws[-1]
-    s = next(w for w in ws if w in Q.stop_after and re.sub("[ً-ٰٟ]", "", plain(Q.text[w])) == "السفهاء")
+    s = next(w for w in ws if w in Q.stop_after and re.sub("[ً-ٰٟ]", "", plain(Q.text[w])) == "السفهاء")
     stop = next(f for f in Q.forms(w0, w1, (s,)) if f[s - w0][-1:] == ["ʔ"] and f[s + 1 - w0][:1] == ["ʔ"])
-    read_on = [t for x in Q.forms(w0, w1)[0] for t in x]
+    on = Q.forms(w0, w1)[0]
+    read_on = [t for x in on for t in x]
     stopped = [t for x in stop for t in x]
     k = sum(len(x) for x in stop[:s + 1 - w0])  # where the second hamza is: heard once
-    stopped = stopped[:k] + stopped[k + 1:]
-    for heard, merged in (read_on, False), (stopped, True):
+    merged = stopped[:k] + stopped[k + 1:]
+    mixed = [t for x in on[:s + 1 - w0] + stop[s + 1 - w0:] for t in x]  # no stop, yet the word after as after one
+    for heard, right in (read_on, True), (stopped, True), (merged, True), (mixed, False):
         words, _ = verdicts(Q, heard, [95] * len(heard), [0.1 * i for i in range(len(heard))], w0, w1, [], 9.0)
         flagged = {x["w"]: x for x in words if x["v"] != "ok"}
-        if not merged:  # read on, the Warsh way: every word right
-            assert not flagged, flagged
-            continue
-        assert set(flagged) == {s, s + 1} and all(x["v"] == "unsure" and x["why"] for x in flagged.values()), flagged
-        assert {"وَلَا", "ءَلَا"} <= {y["got"] for y in flagged[s + 1]["ways"]}, flagged[s + 1]
-    print("a stop missed at a Mushaf stop sign: ok («اَ۬لَآ» after «اَ۬لسُّفَهَآءُ» is unsure with a note, both ways listed)")
+        assert bool(flagged) != right, (heard, flagged)
+        if not right:
+            assert {"وَلَا", "ءَلَا"} <= {y["got"] for y in flagged[s + 1]["ways"]}, flagged[s + 1]
+    print("a stop missed at a Mushaf stop sign: ok («اَ۬لَآ» after «اَ۬لسُّفَهَآءُ» said as after a stop is right; read on "
+          "with the hamza kept, flagged, both ways listed)")
+
+
+def let_go(engine):
+    """How a voice lets a word go at a breath, and a madd held long (no audio): a last short vowel written twice,
+    a short vowel the model is not sure of between two right words, the basmala read on with its kasra, and a long
+    vowel unwritten where its neighbours are far apart are all right; the same sounds heard surely, or with the
+    neighbours close, are flagged as before."""
+    Q = engine.quran
+
+    def run(w0, w1, heard, conf=None, times=None):
+        times = times or [round(0.1 * i, 3) for i in range(len(heard))]
+        words, extras = verdicts(Q, heard, conf or [95] * len(heard), times, w0, w1, [], round(times[-1] + 0.3, 3))
+        return [x["w"] for x in words if x["v"] != "ok"], extras
+
+    w0 = Q.first_word[2, 10]
+    w1 = w0 + 5
+    form = [list(x) for x in Q.forms(w0, w1)[0]]
+    k = next(i for i, x in enumerate(form[:-1]) if x[-1] in ("a", "i", "u"))  # a word ending in a short vowel
+    at = sum(len(x) for x in form[:k + 1])
+    flat = [t for x in form for t in x]
+    twice = flat[:at] + [flat[at - 1]] + flat[at:]
+    assert run(w0, w1, twice) == ([], []), run(w0, w1, twice)
+    other = next(v for v in ("a", "i", "u") if v != flat[at - 1])
+    stray = flat[:at] + [other] + flat[at:]
+    unsure = [95] * at + [50] + [95] * (len(flat) - at)
+    assert run(w0, w1, stray, unsure) == ([], []), run(w0, w1, stray, unsure)
+    assert run(w0, w1, stray)[0], "a stray vowel heard surely is still flagged"
+    b = Q.first_word[2, 0]  # the basmala, then الم ذلك
+    heard = [t for x in Q.forms(b, b + 5)[0] for t in x]
+    n = sum(len(Q.toks[w]) for w in range(b, b + 4))
+    joined = heard[:n] + ["i"] + heard[n:]
+    assert run(b, b + 5, joined) == ([], []), run(b, b + 5, joined)
+    a = Q.first_word[2, 5]
+    w = next(x for x in range(a, a + 12) if "ʔ a: n ð" in " ".join(Q.forms(a, a + 11)[0][x - a]))  # ءَآنذَرْتَهُمْ
+    form = [list(x) for x in Q.forms(a, a + 11)[0]]
+    p = sum(len(x) for x in form[:w - a]) + 1  # its long vowel
+    flat = [t for x in form for t in x]
+    gone = flat[:p] + flat[p + 1:]
+    far = [round(0.1 * i + (0.8 if i >= p else 0), 3) for i in range(len(gone))]
+    assert run(a, a + 11, gone, times=far) == ([], []), run(a, a + 11, gone, times=far)
+    assert run(a, a + 11, gone)[0] == [w], "a long vowel left out with no time for it is still flagged"
+    print("a word let go at a breath, the basmala read on, a madd held long: ok (right; heard surely or with no "
+          "time for it, flagged)")
 
 
 def judged(Q, L, heard, times, pos):
@@ -177,7 +222,10 @@ def short_stops(engine):
             form = next((f for f in Q.forms(w0, w1, (stop,)) if f not in usual
                          and all(f[stop - w0] != u[stop - w0] for u in usual)), None)
             if form is None:
-                continue  # stopping there changes nothing (the word ends in a long vowel, say)
+                continue  # stopping there changes nothing
+            nxt = form[stop - w0 + 1][0]
+            if form[stop - w0][-1].endswith(":") or len(nxt) > 1 and nxt[:len(nxt) // 2] * 2 == nxt:
+                continue  # a madd or a shadda there: held anyway, a gap in the sounds says nothing
             heard = [t for x in form for t in x]
             k = sum(len(x) for x in form[:stop - w0 + 1])  # the first sound after the stop
             for gap, right in ((0.8, True), (0.0, False)):
@@ -205,6 +253,7 @@ def main():
     Q = engine.quran
     following(engine)
     missed_stop(engine)
+    let_go(engine)
     repeats(engine)
     short_stops(engine)
     word = Q.first_word[tuple(map(int, args.start.split(":")))] if args.start else None
