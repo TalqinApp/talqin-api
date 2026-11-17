@@ -97,3 +97,12 @@ def test_a_saved_mistake(client, tmp_path):
     assert a.content[:4] == b"fLaC"  # its own copy of the clip
     plan("q", "pro")
     assert send(client, "q", audio=None, mistake=mid).status_code == 404  # not theirs
+
+
+def test_a_word_judged_correct(client):
+    # read wrong, judged correct: reported with its sound like any other
+    plan("m", "medium")
+    r = send(client, "m", session="r2:64875", verdict="ok", kind=None, reason="missed")
+    assert r.status_code == 200
+    got = client.get("/v1/staff/reports", headers=STAFF).json()["reports"][0]
+    assert (got["reason"], got["verdict"], got["audio"]) == ("missed", "ok", True)

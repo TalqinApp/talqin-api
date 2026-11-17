@@ -1,6 +1,7 @@
-"""What readers report about a verdict (Medium and Pro): a word they think was judged wrong, why (from a list), its
-audio, and everything the judge said of it (expected, heard, confidence, the correct ways, why), so the team can listen
-and see. Once per word: a recitation's word (its recitation and word), or a saved mistake.
+"""What readers report about a verdict (Medium and Pro): a word they think was judged wrong (a mistake that was none, or
+a mistake judged correct), why (from a list), its audio, and everything the judge said of it (expected, heard,
+confidence, the correct ways, why), so the team can listen and see. Once per word: a recitation's word (its
+recitation and word), or a saved mistake.
 
   POST /v1/me/reports                  a form: data (JSON: word, verdict, kind, expected, heard, conf, details,
                                        reason, note, riwayah, session or mistake) and audio (the word's sound, WAV;
@@ -10,7 +11,8 @@ and see. Once per word: a recitation's word (its recitation and word), or a save
   POST /v1/staff/reports/{id}          {status: new | seen | fixed | dismissed, note}
 
 Reasons: heard_wrong (read right, judged wrong), waqf (the stop not taken into account), another_way (another correct
-way in the riwayah), wrong_word (judged another word than the one read), noise (noise or a cut), other.
+way in the riwayah), wrong_word (judged another word than the one read), noise (noise or a cut), missed (read wrong,
+judged correct), other.
 """
 import asyncio
 import json
@@ -25,7 +27,7 @@ from . import accounts, limits, mistakes
 from .plans import iso
 from .recordings import staff, wav_pcm
 
-REASONS = ("heard_wrong", "waqf", "another_way", "wrong_word", "noise", "other")
+REASONS = ("heard_wrong", "waqf", "another_way", "wrong_word", "noise", "missed", "other")
 MAX_AUDIO = 600_000  # bytes: a word or a short phrase
 MAX_DETAILS = 16_000  # bytes of the judge's details (JSON)
 PER_DAY = 30  # reports a reader may send in a day
