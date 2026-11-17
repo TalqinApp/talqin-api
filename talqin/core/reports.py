@@ -4,8 +4,10 @@ confidence, the correct ways, why), so the team can listen and see. Once per wor
 recitation and word), or a saved mistake.
 
   POST /v1/me/reports                  a form: data (JSON: word, verdict, kind, expected, heard, conf, details,
-                                       reason, note, riwayah, session or mistake) and audio (the word's sound, WAV;
-                                       none for a saved mistake: its clip is here already)
+                                       reason, note, riwayah, session or mistake) and audio (the phrase the word was
+                                       said in, at most 25 s around it, WAV; details.clip and details.word_at: where
+                                       it is in the recitation, and the word in it; none for a saved mistake: its clip
+                                       is here already)
   GET  /v1/staff/reports?status=new    the reports, newest first (the dashboard)
   GET  /v1/staff/reports/{id}/audio    a report's sound
   POST /v1/staff/reports/{id}          {status: new | seen | fixed | dismissed, note}
@@ -28,7 +30,7 @@ from .plans import iso
 from .recordings import staff, wav_pcm
 
 REASONS = ("heard_wrong", "waqf", "another_way", "wrong_word", "noise", "missed", "other")
-MAX_AUDIO = 600_000  # bytes: a word or a short phrase
+MAX_AUDIO = 2_000_000  # bytes: a phrase (the app sends at most 25 s, 800 KB; about a minute here)
 MAX_DETAILS = 16_000  # bytes of the judge's details (JSON)
 PER_DAY = 30  # reports a reader may send in a day
 
