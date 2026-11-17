@@ -25,6 +25,10 @@ meta: {"riwayah", "mode", "app", "tracking", "at", "device" (the install's id), 
 
 The cutting runs apart from the API, one recording at a time:   python -m talqin.core.recordings work
                                                                  python -m talqin.core.recordings report | retry
+A reader's request to delete what they shared (through the contact page; the app has no button for it):
+  python -m talqin.core.recordings delete-reader <email or account id>   all a signed-in reader shared
+  python -m talqin.core.recordings delete-guest <install id>             all a guest shared from that install
+(both tell the dashboard through the feed; already trained models and published dataset versions keep what they had)
 Settings: RECORDINGS_DIR (where the audio is kept), TALQIN_STAFF_TOKEN (the dashboard's key: long and random),
 READER_PER_HOUR (60 recordings a reader sends in an hour), READER_SECONDS_DAY (43200: their audio in 24 hours),
 GUEST_SECONDS_HOUR (7200: the audio all guests send in an hour), MIN_FREE_GB (limits.py: no new recording below it).
@@ -616,5 +620,23 @@ if __name__ == "__main__":
         accounts.open_db()
         with accounts.pool.connection() as conn:
             print(conn.execute("update recordings set state = 'new', tries = 0 where state = 'failed'").rowcount, "again")
+    elif sys.argv[1:2] == ["delete-reader"] and len(sys.argv) == 3:  # asked for through the contact page
+        accounts.open_db()
+        who = sys.argv[2].strip()
+        with accounts.pool.connection() as conn:
+            uids = [u for (u,) in conn.execute("select uid from readers where uid = %s or lower(email) = lower(%s)",
+                                               (who, who))]
+            if len(uids) != 1:
+                print(f"{len(uids)} readers match: nothing deleted")
+            else:
+                print(len(delete_of(conn, uids[0])), "recordings deleted for", uids[0])
+    elif sys.argv[1:2] == ["delete-guest"] and len(sys.argv) == 3:
+        accounts.open_db()
+        device = sys.argv[2].strip()
+        if not DEVICE.match(device):
+            print("not an install id")
+        else:
+            with accounts.pool.connection() as conn:
+                print(len(delete_guest(conn, device)), "recordings deleted from install", device)
     else:
         print(__doc__)
