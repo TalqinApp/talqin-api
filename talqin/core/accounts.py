@@ -6,7 +6,8 @@ recordings.py).
 
   POST   /v1/me/sessions           recitations (the app's activity.dart lines), each kept once (by its id)
   GET    /v1/me/sessions?after=N   the recitations kept after N (from another phone), and the N to ask from next time
-  GET    /v1/me/docs/{kind}        a document (kind: plans, wird, bookmarks) and its version (0: none yet)
+  GET    /v1/me/docs/{kind}        a document (kind: plans, wird, bookmarks, reader: their choices to share and publish
+                                   their recitations, and what they said about themselves) and its version (0: none yet)
   PUT    /v1/me/docs/{kind}        its next version, only over the version the app read (else 409 with the newer one)
   GET    /v1/me                    what is kept: how many recitations, which documents
   DELETE /v1/me?recordings=keep    everything kept for the account; its shared recordings too, unless "keep" (then
@@ -34,11 +35,12 @@ from pydantic import BaseModel
 DATABASE = os.environ.get("TALQIN_DATABASE", "")
 PROJECT = os.environ.get("FIREBASE_PROJECT", "talqin-signin")
 GOOGLE_KEYS = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
-KINDS = {"plans", "wird", "bookmarks"}
+KINDS = {"plans", "wird", "bookmarks", "reader"}
 MAX_SESSIONS = 1000  # in one request
 MAX_SESSION = 8192  # bytes of one recitation's JSON (the biggest kept: 648)
 MAX_KEPT = 200_000  # recitations kept for one reader
 MAX_DOC = 2_000_000  # bytes of a document's JSON
+MAX_DOCS = {"reader": 4096}  # ...smaller for these (a few choices)
 UID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")  # an account id (Firebase's: 28 letters and digits); it names folders
 
 SCHEMA = """
@@ -168,7 +170,7 @@ def seen(claims):
 
 
 plan_has = None  # plans.py: f(uid, feature) -> bool
-LOCKED = {"plans": "memorization", "wird": "streaks"}  # the documents a plan opens (bookmarks: everyone)
+LOCKED = {"plans": "memorization", "wird": "streaks"}  # the documents a plan opens (bookmarks, reader: everyone)
 
 
 def needs(feature, always=False):
@@ -243,7 +245,7 @@ def get_doc(kind: str, uid: str = Depends(doc_reader)):
 def put_doc(kind: str, body: Doc, uid: str = Depends(doc_reader)):
     if kind not in KINDS:
         raise HTTPException(404)
-    if len(json.dumps(body.data)) > MAX_DOC:
+    if len(json.dumps(body.data)) > MAX_DOCS.get(kind, MAX_DOC):
         raise HTTPException(413, "too big")
     with pool.connection() as conn:
         row = conn.execute("select version, data from docs where uid = %s and kind = %s for update",
