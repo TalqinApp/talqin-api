@@ -560,12 +560,14 @@ class Cutter:
 
 
 def work_one(cutters):
-    """Cuts the oldest recording waiting, if any (False: none waiting)."""
+    """Cuts the oldest recording waiting, if any (False: none waiting); the website's old recordings
+    (old_recordings.py) only when no reader's own is waiting."""
     with accounts.pool.connection() as conn:
         conn.execute(f"update recordings set state = 'failed' where state = 'new' and tries >= {TRIES}")
         row = conn.execute(f"""update recordings set tries = tries + 1 where id = (
                                    select id from recordings where state = 'new' and tries < {TRIES}
-                                   order by created limit 1 for update skip locked)
+                                   order by coalesce(meta->>'source', '') = 'old', created
+                                   limit 1 for update skip locked)
                                returning id, created, meta, device, guest""").fetchone()
     if row is None:
         return False
@@ -589,7 +591,8 @@ def work_one(cutters):
             accounts.log(conn, "recording", rid, {
                 "uid": done[0], "guest": guest, "device": device, "publish": done[1], "created": created.isoformat(),
                 "seconds": round(seconds, 2), "pieces": pieces,
-                **{k: meta.get(k) for k in ("riwayah", "mode", "app", "tracking", "at", "reader")}})
+                **{k: meta.get(k) for k in ("riwayah", "mode", "app", "tracking", "at", "reader")},
+                **{k: meta[k] for k in ("source", "old") if k in meta}})  # a report's phrase, an old recording
     if done is None:  # deleted meanwhile: what was just written goes too
         remove(rid)
     else:
