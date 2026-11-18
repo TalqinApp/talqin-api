@@ -1,5 +1,6 @@
 """Readers' reports on verdicts (reports.py), on a real PostgreSQL: Medium and Pro only; a recitation's word with its
-sound, or a saved mistake with its clip; once per word; the team's list, sound and review.
+sound, or a saved mistake with its clip; once per word; the team's list, sound and review; a phrase labelled for a
+reader who does not share their recitations.
 
 Run:  TALQIN_TEST_DATABASE=postgresql://talqin:test@127.0.0.1:55432/talqin python -m pytest talqin/core/test_reports.py
 """
@@ -28,7 +29,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(mistakes, "DIR", tmp_path)
     accounts.open_db()
     with accounts.pool.connection() as conn:
-        conn.execute("truncate readers, readers_gone, plan_grants, trials, usage, quota, mistakes, reports cascade")
+        conn.execute("truncate readers, readers_gone, plan_grants, trials, usage, quota, mistakes, reports, recordings, feed cascade")
     app = FastAPI()
     app.include_router(reports.router)
     yield TestClient(app)
@@ -131,3 +132,53 @@ def test_words_of_one_phrase_share_its_sound(client):
         reports.forget(conn, "m", False)
     assert not list(reports.folder().iterdir())
     assert not any(r["audio"] for r in client.get("/v1/staff/reports", headers=STAFF).json()["reports"])
+
+
+def about(uid, share, details=None):
+    """The reader's choices as the app keeps them with the account (the "reader" document)."""
+    with accounts.pool.connection() as conn:
+        conn.execute("""insert into docs (uid, kind, version, data) values (%s, 'reader', 1, %s)
+                        on conflict (uid, kind) do update set data = excluded.data""",
+                     (uid, json.dumps({"share": share, "details": details or {}})))
+
+
+def test_a_phrase_labelled_for_a_reader_who_does_not_share(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(recordings, "DIR", tmp_path / "recordings")
+    plan("m", "medium")
+    words = [{"w": 64874, "text": "a", "v": "ok", "t0": 0.1, "t1": 0.4}, {"w": 64875, "text": "b", "v": "letter", "t0": 0.4, "t1": 0.7}]
+    r = send(client, "m", session="1763460000000:64875",
+             details={"clip": [12.5, 16.0], "word_at": 0.4, "words": words, "mode": "memorize", "app": "1.3.2"}).json()
+    about("m", False, {"sex": "F", "age": "26_35", "secret": "x"})
+    staff_list = lambda: {x["id"]: x for x in client.get("/v1/staff/reports", headers=STAFF).json()["reports"]}
+    assert (staff_list()[r["id"]]["recording"], staff_list()[r["id"]]["shares"]) == (None, False)
+    got = client.post(f"/v1/staff/reports/{r['id']}/label", headers=STAFF).json()
+    rec = got["recording"]
+    assert recordings.ID.match(rec) and recordings.incoming(rec).read_bytes() == WORD
+    with accounts.pool.connection() as conn:
+        uid, publish, guest, meta = conn.execute("select uid, publish, guest, meta from recordings where id = %s", (rec,)).fetchone()
+    assert (uid, publish, guest) == ("m", False, False)  # never published, theirs
+    assert (meta["source"], meta["report"], meta["tracking"], meta["reader"]) == ("report", r["id"], "report", {"sex": "F", "age": "26_35"})
+    assert meta["at"].startswith("2025-11-18T10:00:12.5")  # the recitation's start, and the phrase's place in it
+    assert [(p["w0"], p["w1"], p["heard"]) for p in meta["pieces"]] == [(64874, 64875, None)]
+    assert meta["pieces"][0]["verdicts"] == [{"w": 64874, "v": "ok"}, {"w": 64875, "v": "letter"}]
+    assert client.post(f"/v1/staff/reports/{r['id']}/label", headers=STAFF).json() == {"recording": rec, "again": True}
+    assert staff_list()[r["id"]]["recording"] == rec
+    assert client.post(f"/v1/staff/reports/{r['id']}/label").status_code == 401
+    # a reader who shares (theirs comes with their recitations), a saved mistake, no such report: not labelled here
+    plan("s", "pro")
+    shared = send(client, "s", session="1763460000000:64875").json()
+    about("s", True)
+    assert staff_list()[shared["id"]]["shares"] is True
+    assert client.post(f"/v1/staff/reports/{shared['id']}/label", headers=STAFF).status_code == 409
+    mistakes.save("m", "warsh", [item(64875)])
+    with accounts.pool.connection() as conn:
+        mid = conn.execute("select id from mistakes where uid = 'm'").fetchone()[0]
+    saved = send(client, "m", audio=None, mistake=mid).json()
+    assert client.post(f"/v1/staff/reports/{saved['id']}/label", headers=STAFF).status_code == 409
+    assert client.post("/v1/staff/reports/999999/label", headers=STAFF).status_code == 404
+    # the account deleted, even keeping its recordings: the phrase goes (the reader never shared it)
+    with accounts.pool.connection() as conn:
+        recordings._forget(conn, "m", True)
+        assert conn.execute("select count(*) from recordings where id = %s", (rec,)).fetchone()[0] == 0
+        assert conn.execute("select kind from feed where ref = %s", (rec,)).fetchone() == ("recording_gone",)
+    assert not recordings.incoming(rec).exists()

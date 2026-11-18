@@ -246,3 +246,35 @@ def test_a_guests_recordings(client, recitation, monkeypatch):
     assert send(client, "d" * 32 + "-1", audio, pieces, faked, guest="a" * 32).status_code == 429
     assert send(client, "d" * 32 + "-2", audio, pieces, elsewhere, guest="a" * 32).json() == {"kept": True}
 
+
+
+def test_a_reports_phrase_cut_like_a_shared_one(client, recitation, monkeypatch, tmp_path):
+    # a reader who does not share: the phrase of their report (reports.py label), cut by the worker like any piece,
+    # each word timed, and what the model heard written as the app writes it (the app sends none with a report)
+    if not (Path(recordings.served()[0].stream_dir()) / "model.int8.onnx").is_file():
+        pytest.skip("no streaming model (STREAM_MODEL_DIR)")
+    from . import mistakes, reports
+    monkeypatch.setattr(mistakes, "DIR", tmp_path / "mistakes")
+    audio, pieces, ayahs = recitation
+    words = [w for _, _, ws, _ in ayahs for w in ws]
+    client.get("/v1/me", headers=as_("reporter"))  # the account
+    reports.folder().mkdir(parents=True)
+    (reports.folder() / "1.wav").write_bytes(audio)
+    with accounts.pool.connection() as conn:
+        conn.execute("truncate reports")
+        rid = conn.execute("""insert into reports (uid, word, details, reason, session, audio) values
+                              ('reporter', %s, %s, 'heard_wrong', '1763460000000:1', '1.wav') returning id""",
+                           (words[3], json.dumps({"clip": [3.0, 3.0 + len(audio) / 2 / SR], "mode": "memorize",
+                                                  "words": [{"w": w, "v": "ok", "t0": 0, "t1": 0} for w in words]}))).fetchone()[0]
+    rec = reports.label(rid)["recording"]
+    assert recordings.work_one({}) and not recordings.work_one({})
+    got = [e for e in events(client) if e["kind"] == "recording"]
+    assert [e["ref"] for e in got] == [rec]
+    data = got[0]["data"]
+    assert (data["uid"], data["publish"], data["tracking"], data["mode"]) == ("reporter", False, "report", "memorize")
+    p = data["pieces"][0]
+    assert (p["w0"], p["w1"], p["sura"]) == (words[0], words[-1], 112)
+    assert [w for w, _, _ in p["words"]] == words and all(s <= e for _, s, e in p["words"])
+    starts = [s for _, s, _ in p["words"]]
+    assert starts == sorted(starts) and starts[-1] > starts[0] + 5  # timed through the whole phrase
+    assert p["heard"] and any("ء" <= ch <= "ي" for ch in p["heard"]), p["heard"]  # Arabic letters

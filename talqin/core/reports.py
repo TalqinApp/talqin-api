@@ -11,24 +11,31 @@ recitation and word), or a saved mistake.
                                        already). audio_of: another report of this reader whose sound holds this word
                                        too (the same phrase): its sound is kept once, for both (409 if it has none)
                                        -> {reported, id, audio}: audio, whether a sound is kept with it
-  GET  /v1/staff/reports?status=new    the reports, newest first (the dashboard)
+  GET  /v1/staff/reports?status=new    the reports, newest first (the dashboard); shares: the reader shares their
+                                       recitations (the report's comes with them); recording: labelled (below)
   GET  /v1/staff/reports/{id}/audio    a report's sound
   POST /v1/staff/reports/{id}          {status: new | seen | fixed | dismissed, note}
+  POST /v1/staff/reports/{id}/label    a report's phrase labelled for training as the shared recitations are, for a
+                                       reader who does not share them (recordings.py: one piece, cut and timed by the
+                                       worker, sent to the dashboard by the feed); never published, deleted with the
+                                       account -> {recording}
 
 Reasons: heard_wrong (read right, judged wrong), waqf (the stop not taken into account), another_way (another correct
 way in the riwayah), wrong_word (judged another word than the one read), noise (noise or a cut), missed (read wrong,
 judged correct), other.
 """
 import asyncio
+import hashlib
 import json
 import shutil
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from . import accounts, limits, mistakes
+from . import accounts, limits, mistakes, recordings
 from .plans import iso
 from .recordings import staff, wav_pcm
 
@@ -59,6 +66,7 @@ create table if not exists reports (
   staff_note text,
   updated timestamptz not null default now());
 create unique index if not exists reports_once on reports (uid, coalesce(session, ''), coalesce(mistake, 0));
+alter table reports add column if not exists recording text;  -- its phrase, labelled (recordings.py's id)
 """
 accounts.more_schema.append(SCHEMA)
 # session: the app's recitation and word ("<recitation>:<word>"); mistake: a saved mistake's id; audio: its file's name
@@ -160,13 +168,14 @@ def staff_reports(status: str = "", before: int = 0):
     with accounts.pool.connection() as conn:
         rows = conn.execute(
             """select r.id, r.at, r.uid, x.email, x.name, r.riwayah, r.word, r.verdict, r.kind, r.expected, r.heard, r.conf,
-               r.details, r.reason, r.note, r.session, r.mistake, r.audio, r.status, r.staff_note
-               from reports r left join readers x on x.uid = r.uid
+               r.details, r.reason, r.note, r.session, r.mistake, r.audio, r.status, r.staff_note, r.recording,
+               coalesce(d.data->>'share' = 'true', false)
+               from reports r left join readers x on x.uid = r.uid left join docs d on d.uid = r.uid and d.kind = 'reader'
                where (%s = '' or r.status = %s) and (%s = 0 or r.id < %s) order by r.id desc limit 100""",
             (status, status, before, before)).fetchall()
         counts = dict(conn.execute("select status, count(*) from reports group by status").fetchall())
     keys = ("id", "at", "uid", "email", "name", "riwayah", "word", "verdict", "kind", "expected", "heard", "conf",
-            "details", "reason", "note", "session", "mistake", "audio", "status", "staff_note")
+            "details", "reason", "note", "session", "mistake", "audio", "status", "staff_note", "recording", "shares")
     return {"reports": [{**dict(zip(keys, r)), "at": iso(r[1]), "audio": bool(r[17])} for r in rows],
             "counts": counts, "more": len(rows) == 100}
 
@@ -178,6 +187,71 @@ def staff_report_audio(rid: int):
     if not row or not row[0] or not (folder() / row[0]).exists():
         raise HTTPException(404)
     return FileResponse(folder() / row[0], media_type="audio/flac" if row[0].endswith(".flac") else "audio/wav")
+
+
+@router.post("/v1/staff/reports/{rid}/label", dependencies=[Depends(staff)])
+def staff_label(rid: int):
+    return label(rid)
+
+
+def label(rid):
+    """Report [rid]'s phrase kept as a recording of one piece, for the worker to cut and time like the shared ones (its
+    words: those said in it, from the app's details.words; an older app's, the reported word alone, for the reviewer to
+    widen). Once: again, its recording. Only a recitation's word with its own sound, from a reader who does not share
+    (theirs comes with their recitations), whose account is still there."""
+    with accounts.pool.connection() as conn:
+        row = conn.execute("""select uid, at, riwayah, word, details, audio, session, recording from reports
+                              where id = %s""", (rid,)).fetchone()
+        if row is None:
+            raise HTTPException(404)
+        uid, at, riwayah, word, details, audio, session, recording = row
+        if recording:
+            return {"recording": recording, "again": True}
+        if not session or not audio or not audio.endswith(".wav") or not (folder() / audio).is_file():
+            raise HTTPException(409, "no phrase of a recitation to label")
+        if uid.startswith("gone:") or not conn.execute("select 1 from readers where uid = %s", (uid,)).fetchone():
+            raise HTTPException(409, "the account was deleted")
+        doc = conn.execute("select data from docs where uid = %s and kind = 'reader'", (uid,)).fetchone()
+        about = doc[0] if doc and isinstance(doc[0], dict) else {}
+        if about.get("share") is True:
+            raise HTTPException(409, "the reader shares their recitations: this one comes with them")
+    details = details if isinstance(details, dict) else {}
+    pcm = wav_pcm((folder() / audio).read_bytes())
+    seconds = len(pcm) / recordings.SR
+    said = [x["w"] for x in details.get("words") or [] if isinstance(x, dict) and isinstance(x.get("w"), int)]
+    w0, w1 = (min(said), max(said)) if said else (word, word)
+    verdicts = [{"w": x["w"], "v": x.get("v")} for x in details.get("words") or []
+                if isinstance(x, dict) and isinstance(x.get("w"), int)]
+    # when the phrase was said: the recitation's start (session) and the phrase's place in it (details.clip), so the
+    # dashboard finds the report's word in it as in a shared recitation (report_clips.py)
+    began = at
+    try:
+        began = datetime.fromtimestamp(int(session.partition(":")[0]) / 1000, tz=timezone.utc)
+        began += timedelta(seconds=float((details.get("clip") or [0])[0]))
+    except (ValueError, TypeError, OverflowError, IndexError):
+        pass
+    reader = {k: v for k, v in (about.get("details") or {}).items()
+              if k in ("sex", "age", "tajweed", "country") and isinstance(v, str)} if isinstance(about.get("details"), dict) else {}
+    meta = {"riwayah": riwayah or "warsh", "mode": str(details.get("mode") or "memorize")[:20],
+            "app": str(details.get("app") or "")[:20], "tracking": "report", "at": began.isoformat(), "publish": False,
+            "reader": reader, "source": "report", "report": rid,
+            "pieces": [{"t0": 0, "t1": round(seconds, 2), "w0": w0, "w1": w1, "heard": None, "verdicts": verdicts}]}
+    recordings.check_meta(meta, seconds)
+    limits.need_room(recordings.DIR)
+    rec = hashlib.md5(f"report:{rid}".encode()).hexdigest() + "-0"  # the same each time: sent twice, kept once
+    path = recordings.incoming(rec)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(folder() / audio, path)
+    try:
+        with accounts.pool.connection() as conn:
+            conn.execute("""insert into recordings (id, uid, device, guest, publish, seconds, meta)
+                            values (%s, %s, null, false, false, %s, %s) on conflict (id) do nothing""",
+                         (rec, uid, seconds, Jsonb(meta)))
+            conn.execute("update reports set recording = %s where id = %s", (rec, rid))
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return {"recording": rec}
 
 
 class Review(BaseModel):

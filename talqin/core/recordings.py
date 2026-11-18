@@ -57,6 +57,7 @@ from ..riwayat import served
 from ..stream import StreamModel
 from . import accounts, limits
 from .hearing import recognizer
+from .sounds import Sounds
 from .tracker import FLOOR_GAP_DB, FRAME, KEEP_DB, LEVELS_S, LOUD_DB, PAUSE_S, RANGE_DB, SR
 
 DIR = Path(os.environ.get("RECORDINGS_DIR", "/data/recordings"))
@@ -139,6 +140,12 @@ def delete_guest(conn, device):
 def _forget(conn, uid, keep_recordings):  # an account deleted: its recordings too, or (keep) only unlinked from it
     if not keep_recordings:
         delete_of(conn, uid)
+        return
+    # a report's phrase labelled (reports.py): the reader never shared it, so it goes whatever they chose
+    for (rid,) in conn.execute("delete from recordings where uid = %s and meta->>'source' = 'report' returning id",
+                               (uid,)).fetchall():
+        accounts.log(conn, "recording_gone", rid)
+        remove(rid)
 
 
 accounts.on_forget.append(_forget)
@@ -478,6 +485,7 @@ class Cutter:
         self.istiadha = " ".join(quran["istiadha"])
         self.sounds = sounds["words"]  # each word's sounds, one character each
         self.chars = sounds["chars"]  # the model's sound -> its character
+        self.letters = Sounds(sounds)  # sounds as plain Arabic letters (what the app shows as heard)
         self.rec = recognizer(StreamModel(riwayah.stream_dir(), set(self.chars)).dir)
 
     def heard(self, pcm, after=0.0):
@@ -491,6 +499,13 @@ class Cutter:
         r = self.rec.get_result_all(s)
         return [(self.chars[t], r.start_time + ts) for t, ts in zip(r.tokens, r.timestamps)
                 if t in self.chars and r.start_time + ts >= after]
+
+    def heard_text(self, got):
+        """The model's sounds as plain Arabic letters (None if they cannot be written: the piece is cut all the same)."""
+        try:
+            return self.letters.to_arabic("".join(c for c, _ in got)) or None
+        except Exception:  # noqa: BLE001
+            return None
 
     def placed(self, p):
         w0, w1 = p.get("w0"), p.get("w1")
@@ -530,6 +545,8 @@ class Cutter:
                 voice_start = round(max(0.0, v0 - a), 2)
                 if begin and voice_start <= begin[0] < voice_start + 0.6:  # the first word starts with the voice
                     begin[0] = voice_start
+                if piece["heard"] is None:  # a report's phrase (reports.py): what the model heard here, as the app's
+                    piece["heard"] = self.heard_text(got)
                 ends = begin[1:] + [round(voice_end, 2)]
                 first, last = self.words[words[0]], self.words[words[-1]]
                 piece.update(w0=words[0], w1=words[-1], sura=first[1], ayah0=first[2], ayah1=last[2],

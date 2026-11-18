@@ -668,7 +668,7 @@ def test_reports_without_end_or_sense(api, monkeypatch):
     monkeypatch.setattr(reports, "PER_DAY", 100)
     assert send(session="r:4", word=10 ** 30).status_code == 422  # refused, never a server error
     assert send(session="r:5", mistake=2 ** 70).status_code == 422
-    assert send(session="r:6", details={"x": "y" * 20_000}).status_code == 422
+    assert send(session="r:6", details={"x": "y" * 40_000}).status_code == 422  # over MAX_DETAILS
     assert send(session="r:7", audio=b"<html><script>alert(1)</script></html>").status_code == 422  # a WAV only
     assert send(session="r:8", conf=10 ** 12).status_code == 200  # a strange confidence: let go
     with accounts.pool.connection() as conn:
