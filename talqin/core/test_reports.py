@@ -106,3 +106,28 @@ def test_a_word_judged_correct(client):
     assert r.status_code == 200
     got = client.get("/v1/staff/reports", headers=STAFF).json()["reports"][0]
     assert (got["reason"], got["verdict"], got["audio"]) == ("missed", "ok", True)
+
+
+def test_words_of_one_phrase_share_its_sound(client):
+    # a second word of the same phrase points to the first one's sound: kept once, for both
+    plan("m", "medium")
+    first = send(client, "m", session="r3:64875", details={"words": [{"w": 64875, "t0": 0.2, "t1": 0.6}]}).json()
+    assert first["audio"]
+    second = send(client, "m", audio=None, session="r3:64876", audio_of=first["id"]).json()
+    assert second["audio"] and second["id"] != first["id"]
+    a = client.get(f"/v1/staff/reports/{second['id']}/audio", headers=STAFF)
+    assert a.status_code == 200 and a.content == WORD
+    assert len(list(reports.folder().iterdir())) == 1  # one file
+    got = client.get("/v1/staff/reports", headers=STAFF).json()["reports"]
+    assert got[1]["details"]["words"][0]["t1"] == 0.6
+    # not another reader's sound, nor a report that has none
+    plan("q", "pro")
+    assert send(client, "q", audio=None, session="r4:1", audio_of=first["id"]).status_code == 409
+    bare = send(client, "m", audio=None, session="r3:64877").json()
+    assert bare["audio"] is False
+    assert send(client, "m", audio=None, session="r3:64878", audio_of=bare["id"]).status_code == 409
+    # the account deleted: the sound goes once, both reports stay without it
+    with accounts.pool.connection() as conn:
+        reports.forget(conn, "m", False)
+    assert not list(reports.folder().iterdir())
+    assert not any(r["audio"] for r in client.get("/v1/staff/reports", headers=STAFF).json()["reports"])

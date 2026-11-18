@@ -4,10 +4,13 @@ confidence, the correct ways, why), so the team can listen and see. Once per wor
 recitation and word), or a saved mistake.
 
   POST /v1/me/reports                  a form: data (JSON: word, verdict, kind, expected, heard, conf, details,
-                                       reason, note, riwayah, session or mistake) and audio (the phrase the word was
-                                       said in, at most 25 s around it, WAV; details.clip and details.word_at: where
-                                       it is in the recitation, and the word in it; none for a saved mistake: its clip
-                                       is here already)
+                                       reason, note, riwayah, session or mistake, audio_of) and audio (the phrase the
+                                       word was said in, at most 25 s around it, WAV; details.clip and details.word_at:
+                                       where it is in the recitation, and the word in it; details.words: every word
+                                       said in it, with its times in it; none for a saved mistake: its clip is here
+                                       already). audio_of: another report of this reader whose sound holds this word
+                                       too (the same phrase): its sound is kept once, for both (409 if it has none)
+                                       -> {reported, id, audio}: audio, whether a sound is kept with it
   GET  /v1/staff/reports?status=new    the reports, newest first (the dashboard)
   GET  /v1/staff/reports/{id}/audio    a report's sound
   POST /v1/staff/reports/{id}          {status: new | seen | fixed | dismissed, note}
@@ -31,7 +34,7 @@ from .recordings import staff, wav_pcm
 
 REASONS = ("heard_wrong", "waqf", "another_way", "wrong_word", "noise", "missed", "other")
 MAX_AUDIO = 2_000_000  # bytes: a phrase (the app sends at most 25 s, 800 KB; about a minute here)
-MAX_DETAILS = 16_000  # bytes of the judge's details (JSON)
+MAX_DETAILS = 32_000  # bytes of the judge's details (JSON, with the phrase's words)
 PER_DAY = 30  # reports a reader may send in a day
 
 SCHEMA = """
@@ -81,9 +84,11 @@ def keep(uid, data, sound):
         d = json.loads(data)
         word, reason = int(d["word"]), str(d["reason"])
         mistake = int(d["mistake"]) if d.get("mistake") else None
+        audio_of = int(d["audio_of"]) if d.get("audio_of") else None
     except (ValueError, KeyError, TypeError, OverflowError):
         raise HTTPException(422, "data: word and reason")
-    if not isinstance(d, dict) or not 0 <= word < 1_000_000 or (mistake is not None and not 0 < mistake < 1 << 62):
+    if not isinstance(d, dict) or not 0 <= word < 1_000_000 or any(
+            x is not None and not 0 < x < 1 << 62 for x in (mistake, audio_of)):
         raise HTTPException(422, "data: word and reason")
     if reason not in REASONS:
         raise HTTPException(422, f"reason: one of {', '.join(REASONS)}")
@@ -112,6 +117,13 @@ def keep(uid, data, sound):
         if mistake:  # a saved mistake: its clip (the reader's own)
             if not conn.execute("select 1 from mistakes where id = %s and uid = %s", (mistake, uid)).fetchone():
                 raise HTTPException(404, "no such mistake")
+        shared = None  # another word of the same phrase reported before: its sound, kept once
+        if audio_of and not sound and not mistake:
+            row = conn.execute("select audio from reports where id = %s and uid = %s and audio is not null",
+                               (audio_of, uid)).fetchone()
+            if not row or not (folder() / row[0]).exists():
+                raise HTTPException(409, "audio_of: no such sound")
+            shared = row[0]
         if conn.execute("select count(*) from reports where uid = %s and at > now() - interval '1 day'",
                         (uid,)).fetchone()[0] >= PER_DAY:
             raise HTTPException(429, "enough reports for today")
@@ -125,18 +137,18 @@ def keep(uid, data, sound):
         if rid is None:
             return {"reported": True, "again": True}  # this word was reported already
         rid = rid[0]
-        name = None
+        name = shared
         f = folder()
         f.mkdir(parents=True, exist_ok=True)
-        if sound:
+        if not name and sound:
             name = f"{rid}.wav"
             (f / name).write_bytes(sound)
-        elif mistake and (mistakes.DIR / uid / f"{mistake}.flac").exists():
+        elif not name and mistake and (mistakes.DIR / uid / f"{mistake}.flac").exists():
             name = f"{rid}.flac"
             shutil.copyfile(mistakes.DIR / uid / f"{mistake}.flac", f / name)
         if name:
             conn.execute("update reports set audio = %s where id = %s", (name, rid))
-    return {"reported": True, "id": rid}
+    return {"reported": True, "id": rid, "audio": name is not None}
 
 
 def _s(v, n=200):
@@ -185,7 +197,8 @@ def staff_review(rid: int, body: Review):
 
 
 def forget(conn, uid, keep_recordings):
-    """Deleting an account: its reports stay for the team, linked to no one (their sound is the reader's: it goes)."""
+    """Deleting an account: its reports stay for the team, linked to no one (their sound is the reader's: it goes; a
+    sound kept for several of its reports, once)."""
     for (name,) in conn.execute("select audio from reports where uid = %s and audio is not null", (uid,)).fetchall():
         (folder() / name).unlink(missing_ok=True)
     conn.execute("update reports set uid = 'gone:' || md5(uid), audio = null where uid = %s", (uid,))
