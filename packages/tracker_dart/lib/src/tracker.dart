@@ -43,6 +43,10 @@ const double _trimBelow = 0.9; // a phrase placed with a fit under this is looke
 const int _trimSounds = 8; // its end, from this many sounds, that does not: other words were said (not placed)
 const double _trimFit = 0.6; // ...unless they fit, this well, the words further on in the phrase (words left out)
 const int _leadIn = 10; // what else was said is searched with this many sounds before it (the words that led there)
+const double _saidFit = 0.25; // the isti'adha or the basmala said: at most this share of their sounds misheard...
+const double _saidStart = 0.4; // ...or of their start being said (the place known, and the next words fitting it worse)
+const int _textSlack = 12; // ...the next words: from at most this many sounds on (a word that was not placed)
+const int _firstSounds = 8; // live: a recitation's first words from this many sounds (it may begin with the isti'adha)
 
 /// What the device does on its own. Reciting from memory, the server judges every phrase and is told where the device
 /// heard the reciter; following and finding, the device does it all.
@@ -180,8 +184,18 @@ class Tracker {
   double _knownAt = 0; // when the place was last known (heard near the reciter, placed, or given)
   bool _offered = false; // another surah offered in this phrase already
   String _sent = ''; // the last place sent to the server
+  late final Uint8List _basmala = _basmalaSounds(); // its sounds (the first basmala's)
 
   Tracker(this.s, this.loc, this._sura, this._ayah);
+
+  Uint8List _basmalaSounds() {
+    final b0 = s.isBasmala.indexOf(1);
+    var b1 = b0;
+    while (b0 >= 0 && b1 + 1 < s.nWords && s.isBasmala[b1 + 1] != 0) {
+      b1++;
+    }
+    return b0 >= 0 ? Uint8List.sublistView(s.stream, s.wordStart[b0], s.after(b1)) : Uint8List(0);
+  }
 
   /// A new recitation, from word [word] (null: the place is unknown).
   void start(int? word, TrackOptions options, {(int, int)? within}) {
@@ -294,19 +308,27 @@ class Tracker {
     final now = _heardS;
     if (now - _pieceT0 < _minS) return const [];
     if (_pos != null) {
+      // the isti'adha and the basmala said before the words: not followed (their words are also the Quran's)
+      final k = _before(_codes(_piece), true).$1;
+      if (k < 0) {
+        _knownAt = now; // being said: the place is not lost
+        return const [];
+      }
+      final piece = _piece.sublist(k);
+      if (!_settled && piece.length < _firstSounds) return const [];
       Place? p;
       var q = Uint8List(0);
       for (final secs in const [_liveS, _tailS]) {
-        final tail = [for (final t in _piece) if (t.t >= now - secs) t];
+        final tail = [for (final t in piece) if (t.t >= now - secs) t];
         q = _codes(tail);
         p = q.length >= 4 ? loc.follow(q, _pos!, within: _within) : null;
-        if ((p != null && p.score >= 0.55 && p.maybe.isEmpty) || tail.length == _piece.length) break;
+        if ((p != null && p.score >= 0.55 && p.maybe.isEmpty) || tail.length == piece.length) break;
       }
       if (p == null || p.score < 0.55 || p.maybe.isNotEmpty) {
-        final all = _codes(_piece);
+        final all = _codes(piece);
         final r = all.length >= 4 ? loc.readOn(all, _pos!, within: _within) : null;
         if (r != null && r.score >= _readOn) {
-          final fresh = _newest(r.w1);
+          final fresh = _newest(piece, r.w1);
           if (fresh == _other) return now - _knownAt >= _lostS ? _search(now) : const [];
           _knownAt = now;
           if (fresh != null) return _wentBack(fresh);
@@ -321,7 +343,7 @@ class Tracker {
       }
       if (p == null || p.score < 0.55) return now - _knownAt >= _lostS ? _search(now) : const [];
       if (q.length < _farSounds && s.wordStart[p.w0] - _pos! > _far) return const []; // a few sounds, far on: not yet
-      final fresh = _newest(p.w1);
+      final fresh = _newest(piece, p.w1);
       if (fresh == _other) return now - _knownAt >= _lostS ? _search(now) : const [];
       _knownAt = now;
       if (fresh != null) return _wentBack(fresh);
@@ -346,9 +368,9 @@ class Tracker {
   /// went back and says words again; the last seconds still fit further on as a whole, by what was said before going
   /// back. [_other]: they fit neither: other words are being said (an ayah that goes on otherwise than this one), the
   /// marker stays.
-  int? _newest(int w1) {
-    if (_piece.length < _newMin) return null;
-    final q = _codes(_piece.sublist(math.max(0, _piece.length - _newN)));
+  int? _newest(List<Token> piece, int w1) {
+    if (piece.length < _newMin) return null;
+    final q = _codes(piece.sublist(math.max(0, piece.length - _newN)));
     final (first, last) = _within != null ? (s.tokWord[_within!.$1], s.tokWord[_within!.$2 - 1]) : (0, s.nWords - 1);
     final lo = s.wordStart[math.max(first, w1 - _backWords)], mid = s.wordStart[w1];
     final hi = s.after(math.min(last, w1 + 1));
@@ -399,12 +421,9 @@ class Tracker {
     _nextFind = now + _findEveryS;
     var q = _codes(_piece.where((t) => t.t >= now - _tailS));
     if (q.length < 10) return const [];
-    final k = _istiadhaEnd(q);
-    if (k != 0) {
-      q = Uint8List.sublistView(q, k);
-    } else if (_istiadhaStart(q)) {
-      return const []; // the isti'adha being said (أعوذ بالله is also in 2:67)
-    }
+    final k = _before(q, true).$1;
+    if (k < 0) return const []; // the isti'adha (or the basmala) being said
+    q = Uint8List.sublistView(q, k);
     if (q.length < 10) return const [];
     final home = _pos != null ? _home : null;
     var (found, cands) = home != null ? _find(q, only: home) : (null, <Place>[]);
@@ -463,22 +482,59 @@ class Tracker {
     return (null, cands);
   }
 
-  /// How many of the sounds are an isti'adha at the start of the phrase (0: none).
-  int _istiadhaEnd(Uint8List q) {
-    final ist = s.istiadha;
-    if (q.length < 0.7 * ist.length) return 0;
-    final text = Uint8List.sublistView(q, 0, math.min(q.length, ist.length + 6));
-    final (d, locs) = hw(Query(ist), text, 0, text.length);
-    final a = locs[0].start, b = locs[0].end;
-    return d <= 0.25 * ist.length && a != null && a <= 3 ? b + 1 : 0;
+  /// How many of the phrase's first sounds are the isti'adha, the basmala, or both, said before the words the reciter
+  /// is about to say, and which came first; -1 ([going]: the phrase still being said): it may be one of them, its
+  /// start heard so far. The place unknown: the isti'adha only (a basmala then tells where the reciter starts).
+  (int, String?) _before(Uint8List q, bool going) {
+    final ist = _said(q, 0, s.istiadha, going);
+    if (ist < 0) return (-1, 'istiadha');
+    if (_pos == null) return (ist, ist != 0 ? 'istiadha' : null);
+    final bas = _said(q, ist, _basmala, going);
+    if (bas < 0) return (-1, ist != 0 ? 'istiadha' : 'basmala');
+    return bas != 0 ? (bas, ist != 0 ? 'istiadha' : 'basmala') : (ist, ist != 0 ? 'istiadha' : null);
   }
 
-  /// Are the sounds the start of an isti'adha, still being said?
-  bool _istiadhaStart(Uint8List q) {
-    final ist = s.istiadha;
-    final (d, locs) = hw(Query(q), ist, 0, ist.length);
+  /// The sounds of q from [from] on as [said] (the isti'adha, or the basmala): said whole, where it ends in q; only its
+  /// start so far ([going]): -1; else 0. Not when the words the reciter is about to say fit them as well (أعوذ بالله in
+  /// 2:66, فاستعذ بالله in 16:98, the basmala in 27:30 or at the start of a surah).
+  int _said(Uint8List q, int from, Uint8List said, bool going) {
+    final rest = Uint8List.sublistView(q, from);
+    if (said.isEmpty || rest.isEmpty) return 0;
+    if (rest.length >= 0.7 * said.length) {
+      final text = Uint8List.sublistView(rest, 0, math.min(rest.length, said.length + 6));
+      final (d, locs) = hw(Query(said), text, 0, text.length);
+      final a = locs[0].start, b = locs[0].end;
+      if (d <= _saidFit * said.length && a != null && a <= 3) {
+        return _isText(Uint8List.sublistView(rest, a, b + 1), d) ? 0 : from + b + 1;
+      }
+    }
+    if (!going) return 0;
+    // its start: also without a و (and its vowel) first, the model often hears one as a phrase begins
+    final lead = rest[0] != s.codeOf('w')
+        ? 0
+        : rest.length > 1 && const ['a', 'i', 'u'].any((v) => rest[1] == s.codeOf(v))
+            ? 2
+            : 1;
+    final parts = lead != 0 && rest.length > lead ? [rest, Uint8List.sublistView(rest, lead)] : [rest];
+    final fit = _pos == null ? _saidFit : _saidStart;
+    for (final part in parts) {
+      final (d, locs) = hw(Query(part), said, 0, said.length);
+      final a = locs[0].start;
+      if (d <= fit * part.length && a != null && a <= 3 && !_isText(part, d)) return -1;
+    }
+    return 0;
+  }
+
+  /// Do the words the reciter is about to say fit these sounds as well (at most d edits), from their first sounds?
+  bool _isText(Uint8List part, int d) {
+    final pos = _pos;
+    if (pos == null) return false;
+    final slack = math.min(_textSlack, part.length);
+    final hi = math.min(s.stream.length, pos + part.length + slack);
+    if (hi <= pos) return false;
+    final (dt, locs) = hw(Query(part), s.stream, pos, hi);
     final a = locs[0].start;
-    return d <= 0.25 * q.length && a != null && a <= 3;
+    return dt <= d && a != null && a <= pos + slack;
   }
 
   /// A phrase ended (session.final + judge, placing only: the server judges the words).
@@ -491,11 +547,10 @@ class Tracker {
     if (_piece.isNotEmpty) _pieceT0 = math.max(t1, _piece[0].t - 0.3);
     var heard = _codes(toks);
     final msg = Piece(t0: _r3(t0), t1: _r3(t1), heard: s.toArabic(heard));
-    final k = _istiadhaEnd(heard);
-    if (k != 0) {
-      msg.special = 'istiadha';
-      heard = Uint8List.sublistView(heard, k);
-    }
+    // the isti'adha and the basmala said before the words: not placed (only the words after them)
+    final (k, special) = _before(heard, false);
+    if (special != null) msg.special = special;
+    heard = Uint8List.sublistView(heard, k);
     final out = <Message>[];
     if (heard.length >= 4) {
       final p = _judge(heard, msg);

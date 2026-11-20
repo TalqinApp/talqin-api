@@ -40,6 +40,10 @@ const TRIM_BELOW = 0.9 // a phrase placed with a fit under this is looked at aga
 const TRIM_SOUNDS = 8 // its end, from this many sounds, that does not: other words were said (not placed, not shown)
 const TRIM_FIT = 0.6 // ...unless they fit, this well, the words further on in the phrase (words left out between)
 const LEAD_IN = 10 // what else was said is searched with this many sounds before it (the words that led there)
+const SAID_FIT = 0.25 // the isti'adha or the basmala said: at most this share of their sounds misheard...
+const SAID_START = 0.4 // ...or of their start being said (the place known, and the next words fitting it worse)
+const TEXT_SLACK = 12 // ...the next words: from at most this many sounds on (a word that was not placed)
+const FIRST_SOUNDS = 8 // live: a recitation's first words from this many sounds (it may begin with the isti'adha)
 
 /** What the device does on its own. In the page the server finds the place and places every phrase (its model hears far
  * better, also in a noisy room), and the device moves the marker between the pauses; the tests run it all alone. */
@@ -158,13 +162,19 @@ export class Tracker {
   private knownAt = 0 // when the place was last known (heard near the reciter, placed, or given)
   private offered = false // another surah offered in this phrase already
   private sent = '' // the last place sent to the server
+  private basmala: Uint8Array // its sounds (the first basmala's)
 
   constructor(
     readonly s: Sounds,
     readonly loc: Locator,
     private sura: Uint8Array, // of every word
     private ayah: Uint16Array, // of every word, 0 = basmala
-  ) {}
+  ) {
+    const b0 = s.isBasmala.indexOf(1)
+    let b1 = b0
+    while (b0 >= 0 && b1 + 1 < s.nWords && s.isBasmala[b1 + 1]) b1++
+    this.basmala = b0 >= 0 ? s.stream.slice(s.wordStart[b0], s.after(b1)) : new Uint8Array(0)
+  }
 
   /** A new recitation, from word `word` (null: the place is unknown). */
   start(word: number | null, opts: TrackOptions, within: [number, number] | null = null) {
@@ -279,19 +289,27 @@ export class Tracker {
     const now = this.heardS
     if (now - this.pieceT0 < MIN_S) return []
     if (this.pos !== null) {
+      // the isti'adha and the basmala said before the words: not followed (their words are also the Quran's)
+      const [k] = this.before(this.codes(this.piece), true)
+      if (k < 0) {
+        this.knownAt = now // being said: the place is not lost
+        return []
+      }
+      const piece = this.piece.slice(k)
+      if (!this.settled && piece.length < FIRST_SOUNDS) return []
       let p: Place | null = null
       let q: Uint8Array = new Uint8Array(0)
       for (const secs of [LIVE_S, TAIL_S]) {
-        const tail = this.piece.filter((t) => t.t >= now - secs)
+        const tail = piece.filter((t) => t.t >= now - secs)
         q = this.codes(tail)
         p = q.length >= 4 ? this.loc.follow(q, this.pos, this.within ?? undefined) : null
-        if ((p !== null && p.score >= 0.55 && !p.maybe.length) || tail.length === this.piece.length) break
+        if ((p !== null && p.score >= 0.55 && !p.maybe.length) || tail.length === piece.length) break
       }
       if (p === null || p.score < 0.55 || p.maybe.length) {
-        const all = this.codes(this.piece)
+        const all = this.codes(piece)
         const r = all.length >= 4 ? this.loc.readOn(all, this.pos, this.within ?? undefined) : null
         if (r !== null && r.score >= READ_ON) {
-          const fresh = this.newest(r.w1)
+          const fresh = this.newest(piece, r.w1)
           if (fresh === 'other') return now - this.knownAt >= LOST_S ? this.search(now) : []
           this.knownAt = now
           if (fresh !== null) return this.wentBack(fresh)
@@ -303,7 +321,7 @@ export class Tracker {
       }
       if (p === null || p.score < 0.55) return now - this.knownAt >= LOST_S ? this.search(now) : []
       if (q.length < FAR_SOUNDS && this.s.wordStart[p.w0] - this.pos > FAR) return [] // a few sounds, far on: not yet
-      const fresh = this.newest(p.w1)
+      const fresh = this.newest(piece, p.w1)
       if (fresh === 'other') return now - this.knownAt >= LOST_S ? this.search(now) : []
       this.knownAt = now
       if (fresh !== null) return this.wentBack(fresh)
@@ -323,10 +341,10 @@ export class Tracker {
    * went back and says words again; the last seconds still fit further on as a whole, by what was said before going
    * back. 'other': they fit neither: other words are being said (an ayah that goes on otherwise than this one), the
    * marker stays. */
-  private newest(w1: number): number | 'other' | null {
-    if (this.piece.length < NEW_MIN) return null
+  private newest(piece: Token[], w1: number): number | 'other' | null {
+    if (piece.length < NEW_MIN) return null
     const s = this.s
-    const q = this.codes(this.piece.slice(-NEW_N))
+    const q = this.codes(piece.slice(-NEW_N))
     const [first, last] = this.within ? [s.tokWord[this.within[0]], s.tokWord[this.within[1] - 1]] : [0, s.nWords - 1]
     const lo = s.wordStart[Math.max(first, w1 - BACK_WORDS)]
     const mid = s.wordStart[w1]
@@ -378,9 +396,9 @@ export class Tracker {
     this.nextFind = now + FIND_EVERY_S
     let q = this.codes(this.piece.filter((t) => t.t >= now - TAIL_S))
     if (q.length < 10) return []
-    const k = this.istiadhaEnd(q)
-    if (k) q = q.slice(k)
-    else if (this.istiadhaStart(q)) return [] // the isti'adha being said (أعوذ بالله is also in 2:67)
+    const [k] = this.before(q, true)
+    if (k < 0) return [] // the isti'adha (or the basmala) being said
+    q = q.slice(k)
     if (q.length < 10) return []
     const home = this.pos !== null ? this.home : null
     let [found, cands]: [Place | null, Place[]] = home !== null ? this.find(q, { only: home }) : [null, []]
@@ -436,21 +454,50 @@ export class Tracker {
     return [null, cands]
   }
 
-  /** How many of the sounds are an isti'adha at the start of the phrase (0: none). */
-  private istiadhaEnd(q: Uint8Array): number {
-    const ist = this.s.istiadha
-    if (q.length < 0.7 * ist.length) return 0
-    const text = q.slice(0, ist.length + 6)
-    const [d, locs] = hw(new Query(ist), text, 0, text.length)
-    const [a, b] = locs[0]
-    return d <= 0.25 * ist.length && a <= 3 ? b + 1 : 0
+  /** How many of the phrase's first sounds are the isti'adha, the basmala, or both, said before the words the reciter
+   * is about to say, and which came first; -1 (`going`: the phrase still being said): it may be one of them, its start
+   * heard so far. The place unknown: the isti'adha only (a basmala then tells where the reciter starts). */
+  private before(q: Uint8Array, going: boolean): [number, 'istiadha' | 'basmala' | null] {
+    const ist = this.said(q, 0, this.s.istiadha, going)
+    if (ist < 0) return [-1, 'istiadha']
+    if (this.pos === null) return [ist, ist ? 'istiadha' : null]
+    const bas = this.said(q, ist, this.basmala, going)
+    if (bas < 0) return [-1, ist ? 'istiadha' : 'basmala']
+    return bas ? [bas, ist ? 'istiadha' : 'basmala'] : [ist, ist ? 'istiadha' : null]
   }
 
-  /** Are the sounds the start of an isti'adha, still being said? */
-  private istiadhaStart(q: Uint8Array): boolean {
-    const ist = this.s.istiadha
-    const [d, locs] = hw(new Query(q), ist, 0, ist.length)
-    return d <= 0.25 * q.length && locs[0][0] <= 3
+  /** The sounds of q from `from` on as `said` (the isti'adha, or the basmala): said whole, where it ends in q; only its
+   * start so far (`going`): -1; else 0. Not when the words the reciter is about to say fit them as well (أعوذ بالله in
+   * 2:66, فاستعذ بالله in 16:98, the basmala in 27:30 or at the start of a surah). */
+  private said(q: Uint8Array, from: number, said: Uint8Array, going: boolean): number {
+    const rest = q.subarray(from)
+    if (!said.length || !rest.length) return 0
+    if (rest.length >= 0.7 * said.length) {
+      const text = rest.subarray(0, said.length + 6)
+      const [d, locs] = hw(new Query(said), text, 0, text.length)
+      const [a, b] = locs[0]
+      if (d <= SAID_FIT * said.length && a <= 3) return this.isText(rest.subarray(a, b + 1), d) ? 0 : from + b + 1
+    }
+    if (!going) return 0
+    // its start: also without a و (and its vowel) first, the model often hears one as a phrase begins
+    const lead = rest[0] !== this.s.codeOf('w') ? 0 : ['a', 'i', 'u'].some((v) => rest[1] === this.s.codeOf(v)) ? 2 : 1
+    const parts = lead && rest.length > lead ? [rest, rest.subarray(lead)] : [rest]
+    const fit = this.pos === null ? SAID_FIT : SAID_START
+    for (const part of parts) {
+      const [d, locs] = hw(new Query(part), said, 0, said.length)
+      if (d <= fit * part.length && locs[0][0] <= 3 && !this.isText(part, d)) return -1
+    }
+    return 0
+  }
+
+  /** Do the words the reciter is about to say fit these sounds as well (at most d edits), from their first sounds? */
+  private isText(part: Uint8Array, d: number): boolean {
+    if (this.pos === null) return false
+    const slack = Math.min(TEXT_SLACK, part.length)
+    const hi = Math.min(this.s.stream.length, this.pos + part.length + slack)
+    if (hi <= this.pos) return false
+    const [dt, locs] = hw(new Query(part), this.s.stream, this.pos, hi)
+    return dt <= d && locs[0][0] <= this.pos + slack
   }
 
   /** A phrase ended (session.final + judge, placing only: the server judges the words). */
@@ -464,11 +511,10 @@ export class Tracker {
     let heard = this.codes(toks)
     const r3 = (x: number) => Math.round(x * 1000) / 1000
     const msg: Extract<Out, { type: 'piece' }> = { type: 'piece', t0: r3(t0), t1: r3(t1), heard: this.s.toArabic(heard) }
-    const k = this.istiadhaEnd(heard)
-    if (k) {
-      msg.special = 'istiadha'
-      heard = heard.slice(k)
-    }
+    // the isti'adha and the basmala said before the words: not placed (only the words after them)
+    const [k, special] = this.before(heard, false)
+    if (special) msg.special = special
+    heard = heard.slice(k)
     const out: Out[] = []
     if (heard.length >= 4) {
       const p = this.judge(heard, msg)

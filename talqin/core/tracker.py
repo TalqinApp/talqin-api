@@ -49,6 +49,10 @@ TRIM_BELOW = 0.9  # a phrase placed with a fit under this is looked at again: do
 TRIM_SOUNDS = 8  # its end, from this many sounds, that does not: other words were said (not placed, not shown said)
 TRIM_FIT = 0.6  # ...unless they fit, this well, the words further on in the phrase (words left out between)
 LEAD_IN = 10  # what else was said is searched with this many sounds before it (the words that led there)
+SAID_FIT = 0.25  # the isti'adha or the basmala said: at most this share of their sounds misheard...
+SAID_START = 0.4  # ...or of their start being said (the place known, and the next words fitting it worse)
+TEXT_SLACK = 12  # ...the next words: from at most this many sounds on (a word that was not placed)
+FIRST_SOUNDS = 8  # live: a recitation's first words from this many sounds (it may begin with the isti'adha)
 INF = math.inf
 
 Token = namedtuple("Token", "c t")  # a sound (its character) and when it was heard (seconds from the start)
@@ -160,6 +164,11 @@ class Tracker:
         self.known_at = 0.0  # when the place was last known (heard near the reciter, placed, or given)
         self.offered = False  # another surah offered in this phrase already
         self.sent = ""  # the last place sent to the server
+        b0 = next((w for w in range(sounds.n_words) if sounds.is_basmala[w]), None)
+        b1 = b0
+        while b0 is not None and b1 + 1 < sounds.n_words and sounds.is_basmala[b1 + 1]:
+            b1 += 1
+        self.basmala = sounds.stream[sounds.word_start[b0]:sounds.after(b1)] if b0 is not None else ""  # its sounds
 
     def start(self, word, opts, within=None):
         """A new recitation, from word `word` (None: the place is unknown). `within`: a lesson's first and last word,
@@ -278,18 +287,26 @@ class Tracker:
         if now - self.piece_t0 < MIN_S:
             return []
         if self.pos is not None:
+            # the isti'adha and the basmala said before the words: not followed (their words are also the Quran's)
+            k = self.before(self.codes(self.piece), True)[0]
+            if k < 0:
+                self.known_at = now  # being said: the place is not lost
+                return []
+            piece = self.piece[k:]
+            if not self.settled and len(piece) < FIRST_SOUNDS:
+                return []
             p, q = None, ""
             for secs in (LIVE_S, TAIL_S):
-                tail = [t for t in self.piece if t.t >= now - secs]
+                tail = [t for t in piece if t.t >= now - secs]
                 q = self.codes(tail)
                 p = self.loc.follow(q, self.pos, self.within) if len(q) >= 4 else None
-                if (p is not None and p.score >= 0.55 and not p.maybe) or len(tail) == len(self.piece):
+                if (p is not None and p.score >= 0.55 and not p.maybe) or len(tail) == len(piece):
                     break
             if p is None or p.score < 0.55 or p.maybe:
-                every = self.codes(self.piece)
+                every = self.codes(piece)
                 r = self.loc.read_on(every, self.pos, self.within) if len(every) >= 4 else None
                 if r is not None and r.score >= READ_ON:
-                    new = self.newest(r.w1)
+                    new = self.newest(piece, r.w1)
                     if new == "other":
                         return self.search(now) if now - self.known_at >= LOST_S else []
                     self.known_at = now
@@ -305,7 +322,7 @@ class Tracker:
                 return self.search(now) if now - self.known_at >= LOST_S else []
             if len(q) < FAR_SOUNDS and self.s.word_start[p.w0] - self.pos > FAR:
                 return []  # a few sounds, far on from the reciter: not believed yet
-            new = self.newest(p.w1)
+            new = self.newest(piece, p.w1)
             if new == "other":
                 return self.search(now) if now - self.known_at >= LOST_S else []
             self.known_at = now
@@ -323,16 +340,16 @@ class Tracker:
                     *self.place(p.w0, p.w1)]
         return self.search(now)
 
-    def newest(self, w1):
+    def newest(self, piece, w1):
         """The phrase's newest sounds judged on their own, the marker about to go to word w1 (where the last seconds
         as a whole fit). None: they are w1's words (or too few to tell). A word: the one they end in, before w1:
         the reciter went back and says words again; the last seconds still fit further on as a whole, by what was
         said before going back. "other": they fit neither: other words are being said (an ayah that goes on
         otherwise than this one), the marker stays."""
-        if len(self.piece) < NEW_MIN:
+        if len(piece) < NEW_MIN:
             return None
         s = self.s
-        q = self.codes(self.piece[-NEW_N:])
+        q = self.codes(piece[-NEW_N:])
         first, last = (s.tok_word[self.within[0]], s.tok_word[self.within[1] - 1]) if self.within else (0, s.n_words - 1)
         lo, mid, hi = s.word_start[max(first, w1 - BACK_WORDS)], s.word_start[w1], s.after(min(last, w1 + 1))
         fit = self.loc.ends(q, lo, hi)
@@ -380,11 +397,10 @@ class Tracker:
         q = self.codes(t for t in self.piece if t.t >= now - TAIL_S)
         if len(q) < 10:
             return []
-        k = self.istiadha_end(q)
-        if k:
-            q = q[k:]
-        elif self.istiadha_start(q):
-            return []  # the isti'adha being said (أعوذ بالله is also in 2:67)
+        k = self.before(q, True)[0]
+        if k < 0:
+            return []  # the isti'adha (or the basmala) being said
+        q = q[k:]
         if len(q) < 10:
             return []
         home = self.home if self.pos is not None else None
@@ -439,21 +455,60 @@ class Tracker:
                 return self.loc.follow(q, self.s.word_start[wide[0].w0], self.within), wide
         return None, cands
 
-    def istiadha_end(self, q):
-        """How many of the sounds are an isti'adha at the start of the phrase (0: none)."""
-        ist = self.s.istiadha
-        if len(q) < 0.7 * len(ist):
-            return 0
-        text = q[:len(ist) + 6]
-        m = edlib.align(ist, text, mode="HW", task="locations")
-        a, b = m["locations"][0]
-        return b + 1 if m["editDistance"] <= 0.25 * len(ist) and a is not None and a <= 3 else 0
+    def before(self, q, going):
+        """How many of the phrase's first sounds are the isti'adha, the basmala, or both, said before the words the
+        reciter is about to say, and which came first; -1 (`going`: the phrase still being said): it may be one of
+        them, its start heard so far. The place unknown: the isti'adha only (a basmala then tells where the reciter
+        starts)."""
+        ist = self.said(q, 0, self.s.istiadha, going)
+        if ist < 0:
+            return -1, "istiadha"
+        if self.pos is None:
+            return ist, "istiadha" if ist else None
+        bas = self.said(q, ist, self.basmala, going)
+        if bas < 0:
+            return -1, "istiadha" if ist else "basmala"
+        return (bas, "istiadha" if ist else "basmala") if bas else (ist, "istiadha" if ist else None)
 
-    def istiadha_start(self, q):
-        """Are the sounds the start of an isti'adha, still being said?"""
-        m = edlib.align(q, self.s.istiadha, mode="HW", task="locations")
+    def said(self, q, frm, said, going):
+        """The sounds of q from `frm` on as `said` (the isti'adha, or the basmala): said whole, where it ends in q; only
+        its start so far (`going`): -1; else 0. Not when the words the reciter is about to say fit them as well (أعوذ
+        بالله in 2:66, فاستعذ بالله in 16:98, the basmala in 27:30 or at the start of a surah)."""
+        rest = q[frm:]
+        if not said or not rest:
+            return 0
+        if len(rest) >= 0.7 * len(said):
+            text = rest[:len(said) + 6]
+            m = edlib.align(said, text, mode="HW", task="locations")
+            d, (a, b) = m["editDistance"], m["locations"][0]
+            if d <= SAID_FIT * len(said) and a is not None and a <= 3:
+                return 0 if self.is_text(rest[a:b + 1], d) else frm + b + 1
+        if not going:
+            return 0
+        # its start: also without a و (and its vowel) first, the model often hears one as a phrase begins
+        code = self.s.code
+        lead = 0 if rest[0] != code("w") else 2 if len(rest) > 1 and any(rest[1] == code(v) for v in "aiu") else 1
+        parts = [rest, rest[lead:]] if lead and len(rest) > lead else [rest]
+        fit = SAID_FIT if self.pos is None else SAID_START
+        for part in parts:
+            m = edlib.align(part, said, mode="HW", task="locations")
+            d, a = m["editDistance"], m["locations"][0][0]
+            if d <= fit * len(part) and a is not None and a <= 3 and not self.is_text(part, d):
+                return -1
+        return 0
+
+    def is_text(self, part, d):
+        """Do the words the reciter is about to say fit these sounds as well (at most d edits), from their first
+        sounds?"""
+        if self.pos is None:
+            return False
+        slack = min(TEXT_SLACK, len(part))
+        hi = min(len(self.s.stream), self.pos + len(part) + slack)
+        if hi <= self.pos:
+            return False
+        m = edlib.align(part, self.s.stream[self.pos:hi], mode="HW", task="locations")
         a = m["locations"][0][0]
-        return m["editDistance"] <= 0.25 * len(q) and a is not None and a <= 3
+        return m["editDistance"] <= d and a is not None and a <= slack
 
     def finish(self, up_to):
         """A phrase ended (session.final + judge, placing only: the judge judges the words)."""
@@ -466,10 +521,11 @@ class Tracker:
             self.piece_t0 = max(t1, self.piece[0].t - 0.3)
         heard = self.codes(toks)
         msg = {"type": "piece", "t0": js_round3(t0), "t1": js_round3(t1), "heard": self.s.to_arabic(heard)}
-        k = self.istiadha_end(heard)
-        if k:
-            msg["special"] = "istiadha"
-            heard = heard[k:]
+        # the isti'adha and the basmala said before the words: not placed (only the words after them)
+        k, special = self.before(heard, False)
+        if special:
+            msg["special"] = special
+        heard = heard[k:]
         out = []
         if len(heard) >= 4:
             p = self.judge(heard, msg)
