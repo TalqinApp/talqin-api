@@ -39,7 +39,7 @@ from .. import config
 from ..riwayat import served
 from ..stream import StreamModel
 from ..web import AUDIO, allowed, packed, pcm, send_packed
-from . import accounts, billing, devices, judge, limits, mistakes, plans, recordings, reports, staff
+from . import accounts, billing, devices, judge, limits, mistakes, plans, recordings, reports, staff, tafsir
 from .hearing import recognizer
 from .session import MAX_LATE, FollowSession
 from .sounds import Sounds, SoundsLocator
@@ -125,6 +125,7 @@ def create_app():
     app.include_router(staff.router)
     app.include_router(billing.router)
     app.include_router(reports.router)
+    app.include_router(tafsir.router)
 
     @app.middleware("http")
     async def caching(request, call_next):

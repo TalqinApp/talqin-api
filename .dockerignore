@@ -2,6 +2,7 @@
 *
 !talqin
 !data/*/core
+!data/tafsir
 !requirements-core.txt
 !deploy/core-constraints.txt
 **/__pycache__
