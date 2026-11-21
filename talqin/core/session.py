@@ -96,7 +96,9 @@ class FollowSession:
                 self.send({"type": "error", "message": "busy"})
                 return
             self.hearing.begin()
-            self.tracker.start(word_of(data.get("word")), ALONE, lesson(data.get("range"), self.core.sounds.n_words))
+            n = self.core.sounds.n_words
+            # "near": the pages in view, where the reciter is looked for first (checked as a range is)
+            self.tracker.start(word_of(data.get("word")), ALONE, lesson(data.get("range"), n), lesson(data.get("near"), n))
             self.rest = np.zeros(0, np.float32)
             self.send({"type": "started"})
         elif t == "stop":

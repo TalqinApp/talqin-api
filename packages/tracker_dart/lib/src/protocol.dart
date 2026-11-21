@@ -288,7 +288,12 @@ class PlaceMessage extends Message {
 /// little-endian PCM after a start with [int16], to a server whose [RiwayahInfo.int16] says it reads it).
 abstract final class ClientMessage {
   static Map<String, dynamic> start(
-          {required int? word, required bool check, bool device = false, bool int16 = false, (int, int)? range}) =>
+          {required int? word,
+          required bool check,
+          bool device = false,
+          bool int16 = false,
+          (int, int)? range,
+          (int, int)? near}) =>
       {
         'type': 'start',
         'source': 'mic',
@@ -297,6 +302,7 @@ abstract final class ClientMessage {
         if (device) 'tracker': 'device',
         if (int16) 'audio': 'int16',
         if (range != null) 'range': [range.$1, range.$2], // a lesson: only its words are searched
+        if (near != null) 'near': [near.$1, near.$2], // the pages in view: the reciter looked for there first
       };
   static Map<String, dynamic> stop() => {'type': 'stop'};
   static Map<String, dynamic> seek(int word) => {'type': 'seek', 'word': word};

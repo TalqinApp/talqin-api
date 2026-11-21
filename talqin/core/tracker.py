@@ -53,6 +53,11 @@ SAID_FIT = 0.25  # the isti'adha or the basmala said: at most this share of thei
 SAID_START = 0.4  # ...or of their start being said (the place known, and the next words fitting it worse)
 TEXT_SLACK = 12  # ...the next words: from at most this many sounds on (a word that was not placed)
 FIRST_SOUNDS = 8  # live: a recitation's first words from this many sounds (it may begin with the isti'adha)
+NEAR_SOUNDS = 14  # the place unknown, the pages in view given: a place on them from this many sounds (two words are
+# often on a page twice: وإذا قيل لهم in 2:10 and 2:12)...
+AWAY_SOUNDS = 25  # ...off them only from this many (a few words fit many places in the Quran, and the reader most
+# likely recites what they look at), and only when it fits better than the best place on them by
+NEAR_MARGIN = 0.1  # this much (a refrain said on the page: not its look-alike in another surah)
 INF = math.inf
 
 Token = namedtuple("Token", "c t")  # a sound (its character) and when it was heard (seconds from the start)
@@ -154,6 +159,7 @@ class Tracker:
         self.recent = []  # sounds of the last unplaced phrases, searched together with the next one
         self.home = None  # the reciter's surah: searched first when the place is lost
         self.within = None  # sounds [lo, hi): a lesson's ayahs, the only ones searched
+        self.near = None  # sounds [lo, hi): the pages in view, searched first while the place is unknown
         self.settled = False  # a phrase was placed (or the place picked): another surah is only offered from now on
         self.piece = []  # the phrase being said
         self.piece_t0 = 0.0
@@ -170,11 +176,13 @@ class Tracker:
             b1 += 1
         self.basmala = sounds.stream[sounds.word_start[b0]:sounds.after(b1)] if b0 is not None else ""  # its sounds
 
-    def start(self, word, opts, within=None):
+    def start(self, word, opts, within=None, near=None):
         """A new recitation, from word `word` (None: the place is unknown). `within`: a lesson's first and last word,
-        all that is searched (the reciter is taken nowhere else)."""
+        all that is searched (the reciter is taken nowhere else). `near`: the first and last word of the pages in view,
+        where the reciter is looked for first."""
         self.opts = opts
         self.within = (self.s.word_start[within[0]], self.s.after(within[1])) if within is not None else None
+        self.near = (self.s.word_start[near[0]], self.s.after(near[1])) if near is not None and within is None else None
         if within is not None and word is not None:
             word = min(max(word, within[0]), within[1])
         self.piece = []
@@ -408,7 +416,7 @@ class Tracker:
         if found and not self.has_ayah(found):
             found = None  # a basmala: tells nothing about the place
         if found is None:
-            far, others = self.find(q, skip=home)
+            far, others = self.find(q, skip=home) if home is not None else self.find_first(q)
             found = far if far and self.has_ayah(far) else None
             cands = sorted(cands + others, key=lambda c: -c.score)[:5]
         if found is None:
@@ -428,13 +436,13 @@ class Tracker:
         return [{"type": "interim", "word": found.w1, "said": [found.w0, found.w1], "found": True},
                 *self.place(found.w0, found.w1, True)]
 
-    def find(self, q, only=None, skip=None):
+    def find(self, q, only=None, skip=None, within=None, min_sounds=0):
         """find_in, and again without a و and its vowel at the start of the phrase when that fits better: the model often
         writes one that was not said as a phrase begins (يا أيها heard as wa-ya ayyuha)."""
-        full = self.find_in(q, only, skip)
+        full = self.find_in(q, only, skip, within, min_sounds)
         if full[0] is not None or not self.lead_w(q):
             return full
-        rest = self.find_in(q[2:], only, skip)
+        rest = self.find_in(q[2:], only, skip, within, min_sounds)
         better = bool(rest[1]) and (not full[1] or rest[1][0].score > full[1][0].score)
         return rest if rest[0] is not None or better else full
 
@@ -442,18 +450,33 @@ class Tracker:
         """The phrase starts with a و and a short vowel, and goes on past them."""
         return len(q) > 6 and q[0] == self.s.code("w") and any(q[1] == self.s.code(v) for v in "aiu")
 
-    def find_in(self, q, only=None, skip=None):
-        """session.find: a clear place in the whole Quran (only in surah `only`, or in all but surah `skip`), else with
-        the phrases just before it."""
-        cands = self.loc.candidates(q, 5, only=only, skip=skip, within=self.within)
-        if self.loc.clear(cands, len(q)):
+    def find_in(self, q, only=None, skip=None, within=None, min_sounds=0):
+        """session.find: a clear place in the whole Quran (only in surah `only`, or in all but surah `skip`, or within
+        sounds `within`; a lesson's own range wins), from `min_sounds` heard, else with the phrases just before it."""
+        within = self.within if self.within is not None else within
+        cands = self.loc.candidates(q, 5, only=only, skip=skip, within=within)
+        if len(q) >= min_sounds and self.loc.clear(cands, len(q)):
             return cands[0], cands
         if self.recent:
             ctx = "".join(self.recent) + q
-            wide = self.loc.candidates(ctx, 5, only=only, skip=skip, within=self.within)
-            if self.loc.clear(wide, len(ctx)):
-                return self.loc.follow(q, self.s.word_start[wide[0].w0], self.within), wide
+            wide = self.loc.candidates(ctx, 5, only=only, skip=skip, within=within)
+            if len(ctx) >= min_sounds and self.loc.clear(wide, len(ctx)):
+                return self.loc.follow(q, self.s.word_start[wide[0].w0], within), wide
         return None, cands
+
+    def find_first(self, q):
+        """The place unknown: the pages in view first (from NEAR_SOUNDS); elsewhere in the Quran only from AWAY_SOUNDS,
+        and when it fits clearly better than the best place on them. No pages given: the whole Quran, as ever."""
+        if self.near is None:
+            return self.find(q)
+        here, mine = self.find(q, within=self.near, min_sounds=NEAR_SOUNDS)
+        if here is not None:
+            return here, mine
+        far, others = self.find(q, min_sounds=AWAY_SOUNDS)
+        if far is not None and mine and mine[0].score > far.score - NEAR_MARGIN:
+            far = None
+        both = mine + [o for o in others if not any(m.w0 <= o.w1 and o.w0 <= m.w1 for m in mine)]
+        return far, sorted(both, key=lambda c: -c.score)
 
     def before(self, q, going):
         """How many of the phrase's first sounds are the isti'adha, the basmala, or both, said before the words the
@@ -545,7 +568,7 @@ class Tracker:
             if found and not self.has_ayah(found):
                 found = None  # a basmala: tells nothing about the place
             if found is None:
-                found, others = self.find(q, skip=home)
+                found, others = self.find(q, skip=home) if home is not None else self.find_first(q)
                 cands = sorted(cands + others, key=lambda c: -c.score)[:5]
             msg["candidates"] = [self.candidate(c) for c in cands]
             if found and (place is None or found.score >= place.score + 0.15):

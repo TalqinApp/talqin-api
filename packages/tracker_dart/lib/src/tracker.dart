@@ -47,6 +47,11 @@ const double _saidFit = 0.25; // the isti'adha or the basmala said: at most this
 const double _saidStart = 0.4; // ...or of their start being said (the place known, and the next words fitting it worse)
 const int _textSlack = 12; // ...the next words: from at most this many sounds on (a word that was not placed)
 const int _firstSounds = 8; // live: a recitation's first words from this many sounds (it may begin with the isti'adha)
+const int _nearSounds = 14; // the place unknown, the pages in view given: a place on them from this many sounds (two
+// words are often on a page twice: وإذا قيل لهم in 2:10 and 2:12)...
+const int _awaySounds = 25; // ...off them only from this many (a few words fit many places in the Quran, and the reader
+// most likely recites what they look at), and only when it fits better than the best place on them by
+const double _nearMargin = 0.1; // this much (a refrain said on the page: not its look-alike in another surah)
 
 /// What the device does on its own. Reciting from memory, the server judges every phrase and is told where the device
 /// heard the reciter; following and finding, the device does it all.
@@ -174,6 +179,7 @@ class Tracker {
   List<Uint8List> _recent = []; // sounds of the last unplaced phrases, searched together with the next one
   int? _home; // the reciter's surah: searched first when the place is lost
   (int, int)? _within; // sounds [lo, hi): a lesson's ayahs, the only ones searched
+  (int, int)? _near; // sounds [lo, hi): the pages in view, searched first while the place is unknown
   bool _settled = false; // a phrase was placed (or the place picked): another surah is only offered from now on
   List<Token> _piece = []; // the phrase being said
   double _pieceT0 = 0;
@@ -197,11 +203,13 @@ class Tracker {
     return b0 >= 0 ? Uint8List.sublistView(s.stream, s.wordStart[b0], s.after(b1)) : Uint8List(0);
   }
 
-  /// A new recitation, from word [word] (null: the place is unknown).
-  void start(int? word, TrackOptions options, {(int, int)? within}) {
+  /// A new recitation, from word [word] (null: the place is unknown; [near]: the first and last word of the pages in
+  /// view, where the reciter is looked for first).
+  void start(int? word, TrackOptions options, {(int, int)? within, (int, int)? near}) {
     opts = options;
     // a lesson: its ayahs (first and last word) are all that is searched, the reciter is taken nowhere else
     _within = within != null ? (s.wordStart[within.$1], s.after(within.$2)) : null;
+    _near = near != null && within == null ? (s.wordStart[near.$1], s.after(near.$2)) : null;
     if (within != null && word != null) word = math.min(math.max(word, within.$1), within.$2);
     _piece = [];
     _loud = _Loudness();
@@ -429,7 +437,7 @@ class Tracker {
     var (found, cands) = home != null ? _find(q, only: home) : (null, <Place>[]);
     if (found != null && !_hasAyah(found)) found = null; // a basmala: tells nothing about the place
     if (found == null) {
-      final (far, others) = _find(q, skip: home);
+      final (far, others) = home != null ? _find(q, skip: home) : _findFirst(q);
       found = far != null && _hasAyah(far) ? far : null;
       cands = [...cands, ...others];
       stableSort<Place>(cands, (x, y) => _sign(y.score - x.score));
@@ -459,10 +467,10 @@ class Tracker {
   /// the phrases just before it.
   /// _findIn, and again without a و and its vowel at the start of the phrase when that fits better: the model often
   /// writes one that was not said as a phrase begins (يا أيها heard as wa-ya ayyuha).
-  (Place?, List<Place>) _find(Uint8List q, {int? only, int? skip}) {
-    final full = _findIn(q, only: only, skip: skip);
+  (Place?, List<Place>) _find(Uint8List q, {int? only, int? skip, (int, int)? within, int min = 0}) {
+    final full = _findIn(q, only: only, skip: skip, within: within, min: min);
     if (full.$1 != null || !_leadW(q)) return full;
-    final rest = _findIn(Uint8List.sublistView(q, 2), only: only, skip: skip);
+    final rest = _findIn(Uint8List.sublistView(q, 2), only: only, skip: skip, within: within, min: min);
     final better = rest.$2.isNotEmpty && (full.$2.isEmpty || rest.$2[0].score > full.$2[0].score);
     return rest.$1 != null || better ? rest : full;
   }
@@ -471,15 +479,38 @@ class Tracker {
   bool _leadW(Uint8List q) =>
       q.length > 6 && q[0] == s.codeOf('w') && const ['a', 'i', 'u'].any((v) => q[1] == s.codeOf(v));
 
-  (Place?, List<Place>) _findIn(Uint8List q, {int? only, int? skip}) {
-    final cands = loc.candidates(q, only: only, skip: skip, within: _within);
-    if (loc.clear(cands, q.length)) return (cands[0], cands);
+  /// ...within sounds [within] (a lesson's own range wins), from [min] sounds heard (with the phrases just before it,
+  /// when they are searched with it).
+  (Place?, List<Place>) _findIn(Uint8List q, {int? only, int? skip, (int, int)? within, int min = 0}) {
+    final range = _within ?? within;
+    final cands = loc.candidates(q, only: only, skip: skip, within: range);
+    if (q.length >= min && loc.clear(cands, q.length)) return (cands[0], cands);
     if (_recent.isNotEmpty) {
       final ctx = _join([..._recent, q]);
-      final wide = loc.candidates(ctx, only: only, skip: skip, within: _within);
-      if (loc.clear(wide, ctx.length)) return (loc.follow(q, s.wordStart[wide[0].w0], within: _within), wide);
+      final wide = loc.candidates(ctx, only: only, skip: skip, within: range);
+      if (ctx.length >= min && loc.clear(wide, ctx.length)) {
+        return (loc.follow(q, s.wordStart[wide[0].w0], within: range), wide);
+      }
     }
     return (null, cands);
+  }
+
+  /// The place unknown: the pages in view first (from [_nearSounds]); elsewhere in the Quran only from [_awaySounds],
+  /// and when it fits clearly better than the best place on them. No pages given: the whole Quran, as ever.
+  (Place?, List<Place>) _findFirst(Uint8List q) {
+    final near = _near;
+    if (near == null) return _find(q);
+    final (here, mine) = _find(q, within: near, min: _nearSounds);
+    if (here != null) return (here, mine);
+    var (far, others) = _find(q, min: _awaySounds);
+    if (far != null && mine.isNotEmpty && mine[0].score > far.score - _nearMargin) far = null;
+    final both = [
+      ...mine,
+      for (final o in others)
+        if (!mine.any((m) => m.w0 <= o.w1 && o.w0 <= m.w1)) o,
+    ];
+    stableSort<Place>(both, (x, y) => _sign(y.score - x.score));
+    return (far, both);
   }
 
   /// How many of the phrase's first sounds are the isti'adha, the basmala, or both, said before the words the reciter
@@ -569,7 +600,7 @@ class Tracker {
       var (found, cands) = home != null ? _find(q, only: home) : (null, <Place>[]);
       if (found != null && !_hasAyah(found)) found = null; // a basmala: tells nothing about the place
       if (found == null) {
-        final (far, others) = _find(q, skip: home);
+        final (far, others) = home != null ? _find(q, skip: home) : _findFirst(q);
         found = far;
         cands = [...cands, ...others];
         stableSort<Place>(cands, (x, y) => _sign(y.score - x.score));

@@ -102,6 +102,7 @@ export type ClientMessage =
       tracker?: 'device'
       audio?: 'int16' // binary frames as 16-bit PCM (default float32)
       range?: [number, number] // a lesson's first and last word: only they are searched (production server)
+      near?: [number, number] // the pages in view, first and last word: the place unknown, looked for there first
     }
   | { type: 'stop' }
   | { type: 'seek'; word: number }

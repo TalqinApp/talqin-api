@@ -55,8 +55,9 @@ def main(bundle, trace):
             audio = np.fromfile(f"{bundle}/{step['rec']}.f32", dtype=np.float32)
             o = step["opts"]
             within = step.get("within")  # a lesson's first and last word
+            near = step.get("near")  # the pages in view (the place unknown)
             tracker.start(step["word"], TrackOptions(o["find"], o["jumps"], o["pieces"], o["places"]),
-                          tuple(within) if within else None)
+                          tuple(within) if within else None, tuple(near) if near else None)
             continue
         steps += 1
         k = step["k"]

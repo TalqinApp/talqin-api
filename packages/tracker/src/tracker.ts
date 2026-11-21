@@ -44,6 +44,11 @@ const SAID_FIT = 0.25 // the isti'adha or the basmala said: at most this share o
 const SAID_START = 0.4 // ...or of their start being said (the place known, and the next words fitting it worse)
 const TEXT_SLACK = 12 // ...the next words: from at most this many sounds on (a word that was not placed)
 const FIRST_SOUNDS = 8 // live: a recitation's first words from this many sounds (it may begin with the isti'adha)
+const NEAR_SOUNDS = 14 // the place unknown, the pages in view given: a place on them from this many sounds (two words
+// are often on a page twice: وإذا قيل لهم in 2:10 and 2:12)...
+const AWAY_SOUNDS = 25 // ...off them only from this many (a few words fit many places in the Quran, and the reader most
+// likely recites what they look at), and only when it fits better than the best place on them by
+const NEAR_MARGIN = 0.1 // this much (a refrain said on the page: not its look-alike in another surah)
 
 /** What the device does on its own. In the page the server finds the place and places every phrase (its model hears far
  * better, also in a noisy room), and the device moves the marker between the pauses; the tests run it all alone. */
@@ -152,6 +157,7 @@ export class Tracker {
   private recent: Uint8Array[] = [] // sounds of the last unplaced phrases, searched together with the next one
   private home: number | null = null // the reciter's surah: searched first when the place is lost
   private within: [number, number] | null = null // sounds [lo, hi): a lesson's ayahs, the only ones searched
+  private near: [number, number] | null = null // sounds [lo, hi): the pages in view, searched first while unknown
   private settled = false // a phrase was placed (or the place picked): another surah is only offered from now on
   private piece: Token[] = [] // the phrase being said
   private pieceT0 = 0
@@ -176,11 +182,14 @@ export class Tracker {
     this.basmala = b0 >= 0 ? s.stream.slice(s.wordStart[b0], s.after(b1)) : new Uint8Array(0)
   }
 
-  /** A new recitation, from word `word` (null: the place is unknown). */
-  start(word: number | null, opts: TrackOptions, within: [number, number] | null = null) {
+  /** A new recitation, from word `word` (null: the place is unknown; `near`: the first and last word of the pages in
+   * view, where the reciter is looked for first). */
+  start(word: number | null, opts: TrackOptions, within: [number, number] | null = null,
+    near: [number, number] | null = null) {
     this.opts = opts
     // a lesson: its ayahs (first and last word) are all that is searched, the reciter is taken nowhere else
     this.within = within !== null ? [this.s.wordStart[within[0]], this.s.after(within[1])] : null
+    this.near = near !== null && within === null ? [this.s.wordStart[near[0]], this.s.after(near[1])] : null
     if (within !== null && word !== null) word = Math.min(Math.max(word, within[0]), within[1])
     this.piece = []
     this.loud = new Loudness()
@@ -404,7 +413,7 @@ export class Tracker {
     let [found, cands]: [Place | null, Place[]] = home !== null ? this.find(q, { only: home }) : [null, []]
     if (found && !this.hasAyah(found)) found = null // a basmala: tells nothing about the place
     if (found === null) {
-      const [far, others] = this.find(q, home !== null ? { skip: home } : {})
+      const [far, others] = home !== null ? this.find(q, { skip: home }) : this.findFirst(q)
       found = far && this.hasAyah(far) ? far : null
       cands = [...cands, ...others].sort((x, y) => y.score - x.score).slice(0, 5)
     }
@@ -428,10 +437,10 @@ export class Tracker {
   /** session.find: a clear place in the whole Quran (or in the scope's surahs), else with the phrases just before it. */
   /** findIn, and again without a و and its vowel at the start of the phrase when that fits better: the model often
    * writes one that was not said as a phrase begins (يا أيها heard as wa-ya ayyuha). */
-  private find(q: Uint8Array, by: Scope = {}): [Place | null, Place[]] {
-    const full = this.findIn(q, by)
+  private find(q: Uint8Array, by: Scope = {}, min = 0): [Place | null, Place[]] {
+    const full = this.findIn(q, by, min)
     if (full[0] !== null || !this.leadW(q)) return full
-    const rest = this.findIn(q.subarray(2), by)
+    const rest = this.findIn(q.subarray(2), by, min)
     const better = rest[1].length > 0 && (full[1].length === 0 || rest[1][0].score > full[1][0].score)
     return rest[0] !== null || better ? rest : full
   }
@@ -442,16 +451,31 @@ export class Tracker {
     return q.length > 6 && q[0] === s.codeOf('w') && ['a', 'i', 'u'].some((v) => q[1] === s.codeOf(v))
   }
 
-  private findIn(q: Uint8Array, by: Scope = {}): [Place | null, Place[]] {
+  /** ...from `min` sounds heard (with the phrases just before it, when they are searched with it). */
+  private findIn(q: Uint8Array, by: Scope = {}, min = 0): [Place | null, Place[]] {
     const scope: Scope = this.within !== null ? { ...by, within: this.within } : by
     const cands = this.loc.candidates(q, 5, scope)
-    if (this.loc.clear(cands, q.length)) return [cands[0], cands]
+    if (q.length >= min && this.loc.clear(cands, q.length)) return [cands[0], cands]
     if (this.recent.length) {
       const ctx = join([...this.recent, q])
       const wide = this.loc.candidates(ctx, 5, scope)
-      if (this.loc.clear(wide, ctx.length)) return [this.loc.follow(q, this.s.wordStart[wide[0].w0], scope.within), wide]
+      if (ctx.length >= min && this.loc.clear(wide, ctx.length)) {
+        return [this.loc.follow(q, this.s.wordStart[wide[0].w0], scope.within), wide]
+      }
     }
     return [null, cands]
+  }
+
+  /** The place unknown: the pages in view first (from NEAR_SOUNDS); elsewhere in the Quran only from AWAY_SOUNDS,
+   * and when it fits clearly better than the best place on them. No pages given: the whole Quran, as ever. */
+  private findFirst(q: Uint8Array): [Place | null, Place[]] {
+    if (this.near === null) return this.find(q)
+    const [here, mine] = this.find(q, { within: this.near }, NEAR_SOUNDS)
+    if (here !== null) return [here, mine]
+    let [far, others] = this.find(q, {}, AWAY_SOUNDS)
+    if (far !== null && mine.length && mine[0].score > far.score - NEAR_MARGIN) far = null
+    const both = [...mine, ...others.filter((o) => !mine.some((m) => m.w0 <= o.w1 && o.w0 <= m.w1))]
+    return [far, both.sort((x, y) => y.score - x.score)]
   }
 
   /** How many of the phrase's first sounds are the isti'adha, the basmala, or both, said before the words the reciter
@@ -533,7 +557,7 @@ export class Tracker {
       let [found, cands]: [Place | null, Place[]] = home !== null ? this.find(q, { only: home }) : [null, []]
       if (found && !this.hasAyah(found)) found = null // a basmala: tells nothing about the place
       if (found === null) {
-        const [far, others] = this.find(q, home !== null ? { skip: home } : {})
+        const [far, others] = home !== null ? this.find(q, { skip: home }) : this.findFirst(q)
         found = far
         cands = [...cands, ...others].sort((x, y) => y.score - x.score).slice(0, 5)
       }
