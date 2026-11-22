@@ -1,8 +1,10 @@
 """Each reader's progress, kept for their account: the app's recitations (its statistics), daily wird and memorization
 plans; so it is there again on a new phone, and goes with the account. The reader is known by the Firebase ID token
-of their Google sign-in in the app, checked against Google's public keys: it gives their account's id (uid), name and
-email. The name and email are kept so the staff can see who the readers are (the dashboard reads them from the feed,
-recordings.py).
+of their sign-in in the app (Google, GitHub, or an email and a password), checked against Google's public keys: it
+gives their account's id (uid), name and email. The name and email are kept so the staff can see who the readers are
+(the dashboard reads them from the feed, recordings.py). An email-and-password account gets in once its email is
+confirmed, at a known provider, and no other account has the same mailbox (email_rules.py): else 403 with why
+("email-provider", "email-verify", "email-taken").
 
   POST   /v1/me/sessions           recitations (the app's activity.dart lines), each kept once (by its id)
   GET    /v1/me/sessions?after=N   the recitations kept after N (from another phone), and the N to ask from next time
@@ -28,6 +30,8 @@ import time
 
 import jwt
 from fastapi import APIRouter, Depends, Header, HTTPException
+
+from . import email_rules
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel
@@ -50,6 +54,9 @@ create table if not exists readers (
   seen timestamptz not null default now());
 alter table readers add column if not exists email text;
 alter table readers add column if not exists name text;
+-- the mailbox (email_rules.email_key): an email-and-password account only where no other reader has it
+alter table readers add column if not exists email_key text;
+create index if not exists readers_email_key on readers (email_key);
 -- what changed, in order, for the dashboard (recordings.py: GET /v1/staff/feed): reader, reader_gone, recording,
 -- recording_gone
 create table if not exists feed (
@@ -94,6 +101,8 @@ def open_db():
     with pool.connection() as conn:
         for schema in [SCHEMA, *more_schema]:
             conn.execute(schema)
+        for uid, email in conn.execute("select uid, email from readers where email_key is null and email is not null").fetchall():
+            conn.execute("update readers set email_key = %s where uid = %s", (email_rules.email_key(email), uid))
 
 
 def close_db():
@@ -134,6 +143,15 @@ def claims_of(token):
     return claims
 
 
+class Refused(ValueError):
+    """A valid sign-in Talqin does not take (yet): an email-and-password account with a reason (email_rules.py), or
+    whose mailbox another reader has ("email-taken")."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
 def reader(authorization: str = Header(default="")):
     """The signed-in reader's uid (Authorization: Bearer <Firebase ID token>), noted as seen."""
     if pool is None:
@@ -146,6 +164,8 @@ def reader(authorization: str = Header(default="")):
         raise HTTPException(401, "the sign-in is not valid (sign in again)")
     try:
         return seen(claims)
+    except Refused as e:
+        raise HTTPException(403, e.code)
     except ValueError:
         raise HTTPException(401, "the sign-in is not valid (sign in again)")
 
@@ -153,8 +173,13 @@ def reader(authorization: str = Header(default="")):
 def seen(claims):
     """The reader came (a token's claims): noted, and the dashboard told when they are new or their name or email
     changed. Their uid; ValueError when the account was deleted after this token was made (a token made after it
-    means the Google account is still there, signed in: the reader is kept anew, from nothing)."""
+    means the Google account is still there, signed in: the reader is kept anew, from nothing); Refused for an
+    email-and-password account Talqin does not take (yet)."""
     uid, email, name = claims["sub"], claims.get("email"), claims.get("name")
+    why = email_rules.refusal(claims)
+    if why:
+        raise Refused(why)
+    key = email_rules.email_key(email) if isinstance(email, str) else None
     with pool.connection() as conn:
         if conn.execute("select email, name from readers where uid = %s", (uid,)).fetchone() == (email, name):
             conn.execute("update readers set seen = now() where uid = %s", (uid,))
@@ -163,8 +188,15 @@ def seen(claims):
             issued = claims.get("iat")
             if gone and (not isinstance(issued, (int, float)) or issued <= gone[0]):
                 raise ValueError("the account was deleted")
-            conn.execute("""insert into readers (uid, email, name) values (%s, %s, %s) on conflict (uid) do update
-                            set email = excluded.email, name = excluded.name, seen = now()""", (uid, email, name))
+            if email_rules.with_password(claims):
+                # one account per mailbox (written another way: another account for the same person); one new reader
+                # at a time, so that two at once cannot both get in
+                conn.execute("select pg_advisory_xact_lock(7172)")
+                if conn.execute("select 1 from readers where email_key = %s and uid <> %s limit 1", (key, uid)).fetchone():
+                    raise Refused("email-taken")
+            conn.execute("""insert into readers (uid, email, name, email_key) values (%s, %s, %s, %s) on conflict (uid)
+                            do update set email = excluded.email, name = excluded.name, email_key = excluded.email_key,
+                            seen = now()""", (uid, email, name, key))
             log(conn, "reader", uid, {"email": email, "name": name})
     return uid
 

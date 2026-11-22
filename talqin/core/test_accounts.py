@@ -1,6 +1,7 @@
 """The readers' progress kept by the server (accounts.py), on a real PostgreSQL: only a valid sign-in of this
 project gets in, recitations are kept once each and only for their reader, a document is written only over the
-version read (two phones), and deleting the account leaves nothing.
+version read (two phones), deleting the account leaves nothing, and an email-and-password account gets in only
+confirmed, at a known provider, and alone with its mailbox.
 
 Run:  TALQIN_TEST_DATABASE=postgresql://talqin:test@127.0.0.1:55432/talqin python -m pytest talqin/core/test_accounts.py
   (a throwaway database: docker run --rm -e POSTGRES_USER=talqin -e POSTGRES_PASSWORD=test -e POSTGRES_DB=talqin
@@ -15,17 +16,23 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from . import accounts
+from . import accounts, email_rules
 
 URL = os.environ.get("TALQIN_TEST_DATABASE")
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)  # as Google's signing keys
 
 
-def token(uid, project=accounts.PROJECT, expires_in=3600, key=KEY, issued=None):
+def token(uid, project=accounts.PROJECT, expires_in=3600, key=KEY, issued=None, **claims):
     now = int(time.time())
     return jwt.encode({"iss": f"https://securetoken.google.com/{project}", "aud": project, "sub": uid,
-                       "iat": issued or now, "exp": now + expires_in, "auth_time": now - 86400}, key,
+                       "iat": issued or now, "exp": now + expires_in, "auth_time": now - 86400, **claims}, key,
                       algorithm="RS256", headers={"kid": "test"})
+
+
+def by_email(uid, email, verified=True):
+    """Signed in with an email and a password (Firebase's claims for it)."""
+    return as_(uid, email=email, email_verified=verified,
+               firebase={"sign_in_provider": "password", "identities": {"email": [email]}})
 
 
 def as_(uid, **kw):
@@ -134,3 +141,59 @@ def test_a_token_from_before_the_deletion_no_longer_counts(client):
     after = as_("reader-a", issued=int(time.time()) + 2)
     assert client.get("/v1/me", headers=after).json() == {"sessions": 0, "docs": []}
     assert client.get("/v1/me", headers=as_("reader-b")).status_code == 200  # the others as before
+
+
+def test_a_mailbox_written_one_way():
+    key = email_rules.email_key
+    assert key("A.B+talqin@GMail.com") == key("ab@googlemail.com") == "ab@gmail.com"
+    assert key("a.b+x@outlook.com") == "a.b@outlook.com"  # dots count outside Gmail
+    assert email_rules.domain_of("Someone@Hotmail.FR") == "hotmail.fr"
+
+
+def test_the_providers_are_said():
+    app = FastAPI()
+    app.include_router(email_rules.router)
+    domains = TestClient(app).get("/v1/email-domains").json()["domains"]
+    assert {"gmail.com", "outlook.com", "yahoo.fr", "icloud.com"} <= set(domains)
+    assert "mailinator.com" not in domains and "yopmail.com" not in domains
+
+
+def test_an_email_account_only_confirmed_and_at_a_known_provider(client):
+    assert client.get("/v1/me", headers=by_email("reader-a", "someone@gmail.com", verified=False)).json() == \
+        {"detail": "email-verify"}
+    for email in ("someone@yopmail.com", "someone@mailinator.com", "someone@gmail.com.example.org", "someone"):
+        r = client.get("/v1/me", headers=by_email("reader-b", email))
+        assert (r.status_code, r.json()) == (403, {"detail": "email-provider"}), email
+    with accounts.pool.connection() as conn:
+        assert conn.execute("select count(*) from readers").fetchone()[0] == 0  # none of them kept
+    assert client.get("/v1/me", headers=by_email("reader-a", "someone@gmail.com")).json() == {"sessions": 0, "docs": []}
+    # Google's and GitHub's sign-ins as before (no email rule: their accounts are their own)
+    google = as_("reader-c", email="x@school.example", email_verified=True, firebase={"sign_in_provider": "google.com"})
+    assert client.get("/v1/me", headers=google).status_code == 200
+
+
+def test_one_account_per_mailbox(client):
+    assert client.get("/v1/me", headers=by_email("reader-a", "a.b+one@gmail.com")).status_code == 200
+    # the same mailbox written another way: another account for the same person (a second trial, a second free plan)
+    for email in ("ab@gmail.com", "A.B@googlemail.com", "ab+two@gmail.com"):
+        r = client.get("/v1/me", headers=by_email("reader-b", email))
+        assert (r.status_code, r.json()) == (403, {"detail": "email-taken"}), email
+    assert client.get("/v1/me", headers=by_email("reader-a", "a.b+one@gmail.com")).status_code == 200  # the first stays
+    assert client.get("/v1/me", headers=by_email("reader-d", "ab@outlook.com")).status_code == 200  # another provider
+    # its Google account first: the same mailbox with a password is another account, not taken
+    google = as_("reader-e", email="someone.else@gmail.com", firebase={"sign_in_provider": "google.com"})
+    assert client.get("/v1/me", headers=google).status_code == 200
+    r = client.get("/v1/me", headers=by_email("reader-f", "someoneelse@gmail.com"))
+    assert (r.status_code, r.json()) == (403, {"detail": "email-taken"})
+    # deleted, the mailbox is free again
+    assert client.delete("/v1/me", headers=by_email("reader-a", "a.b+one@gmail.com")).json() == {"deleted": True}
+    assert client.get("/v1/me", headers=by_email("reader-g", "ab@gmail.com")).status_code == 200
+
+
+def test_readers_kept_before_get_their_mailbox(client):
+    with accounts.pool.connection() as conn:
+        conn.execute("insert into readers (uid, email) values ('old-reader', 'Old.One@gmail.com')")
+    accounts.close_db()
+    accounts.open_db()  # the next start fills it in
+    r = client.get("/v1/me", headers=by_email("reader-b", "oldone@gmail.com"))
+    assert (r.status_code, r.json()) == (403, {"detail": "email-taken"})

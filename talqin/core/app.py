@@ -13,6 +13,7 @@ Run:  uvicorn talqin.core.app:app   (deploy/README.md; the data from `python -m 
   GET /v1/files/stream/{version}/{name}   the streaming model's files (an address never changes: cached for good)
   WS  /v1/riwayat/{id}/recite             one recitation followed here, or relayed to the judge (docs/protocol.md)
   .../v1/me/...                           each signed-in reader's progress (accounts.py) and shared recordings
+  GET /v1/email-domains                   the email providers an email-and-password account may use (email_rules.py)
   .../v1/staff/...                        for the dashboard: what changed, the recordings' audio (recordings.py)
   PUT /v1/devices/{id}                    each device's following and speed, for statistics (devices.py)
   GET /v1/plans, /v1/me/plan              the plans, and the reader's: what is used and left (plans.py)
@@ -39,7 +40,7 @@ from .. import config
 from ..riwayat import served
 from ..stream import StreamModel
 from ..web import AUDIO, allowed, packed, pcm, send_packed
-from . import accounts, billing, devices, judge, limits, mistakes, plans, recordings, reports, staff, tafsir
+from . import accounts, billing, devices, email_rules, judge, limits, mistakes, plans, recordings, reports, staff, tafsir
 from .hearing import recognizer
 from .session import MAX_LATE, FollowSession
 from .sounds import Sounds, SoundsLocator
@@ -118,6 +119,7 @@ def create_app():
     app.add_middleware(CORSMiddleware, allow_origins=["*"] if "*" in config.ORIGINS else config.ORIGINS,
                        allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["*"])
     app.include_router(accounts.router)
+    app.include_router(email_rules.router)
     app.include_router(recordings.router)
     app.include_router(devices.router)
     app.include_router(plans.router)
