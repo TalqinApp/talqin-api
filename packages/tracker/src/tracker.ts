@@ -49,6 +49,10 @@ const NEAR_SOUNDS = 14 // the place unknown, the pages in view given: a place on
 const AWAY_SOUNDS = 25 // ...off them only from this many (a few words fit many places in the Quran, and the reader most
 // likely recites what they look at), and only when it fits better than the best place on them by
 const NEAR_MARGIN = 0.1 // this much (a refrain said on the page: not its look-alike in another surah)
+const FIRST_LEAD = 3 // the place unknown: a place only when it fits this many sounds better than the next best (a few
+// words can fit two places a sound apart: الٓمٓ ذلك in 2:1 and الٓمٓ اللّه in 3:1)
+const NEAR_BEAT = 2 // ...and a place on the pages in view waits while one elsewhere fits this many sounds better (the
+// reader reciting another page)
 
 /** What the device does on its own. In the page the server finds the place and places every phrase (its model hears far
  * better, also in a noisy room), and the device moves the marker between the pauses; the tests run it all alone. */
@@ -437,10 +441,10 @@ export class Tracker {
   /** session.find: a clear place in the whole Quran (or in the scope's surahs), else with the phrases just before it. */
   /** findIn, and again without a و and its vowel at the start of the phrase when that fits better: the model often
    * writes one that was not said as a phrase begins (يا أيها heard as wa-ya ayyuha). */
-  private find(q: Uint8Array, by: Scope = {}, min = 0): [Place | null, Place[]] {
-    const full = this.findIn(q, by, min)
+  private find(q: Uint8Array, by: Scope = {}, min = 0, lead = 0): [Place | null, Place[]] {
+    const full = this.findIn(q, by, min, lead)
     if (full[0] !== null || !this.leadW(q)) return full
-    const rest = this.findIn(q.subarray(2), by, min)
+    const rest = this.findIn(q.subarray(2), by, min, lead)
     const better = rest[1].length > 0 && (full[1].length === 0 || rest[1][0].score > full[1][0].score)
     return rest[0] !== null || better ? rest : full
   }
@@ -451,31 +455,45 @@ export class Tracker {
     return q.length > 6 && q[0] === s.codeOf('w') && ['a', 'i', 'u'].some((v) => q[1] === s.codeOf(v))
   }
 
-  /** ...from `min` sounds heard (with the phrases just before it, when they are searched with it). */
-  private findIn(q: Uint8Array, by: Scope = {}, min = 0): [Place | null, Place[]] {
+  /** ...from `min` sounds heard, fitting `lead` sounds better than the next best place (with the phrases just before
+   * it, when they are searched with it). */
+  private findIn(q: Uint8Array, by: Scope = {}, min = 0, lead = 0): [Place | null, Place[]] {
     const scope: Scope = this.within !== null ? { ...by, within: this.within } : by
     const cands = this.loc.candidates(q, 5, scope)
-    if (q.length >= min && this.loc.clear(cands, q.length)) return [cands[0], cands]
+    if (q.length >= min && this.clearBy(cands, q.length, lead)) return [cands[0], cands]
     if (this.recent.length) {
       const ctx = join([...this.recent, q])
       const wide = this.loc.candidates(ctx, 5, scope)
-      if (ctx.length >= min && this.loc.clear(wide, ctx.length)) {
+      if (ctx.length >= min && this.clearBy(wide, ctx.length, lead)) {
         return [this.loc.follow(q, this.s.wordStart[wide[0].w0], scope.within), wide]
       }
     }
     return [null, cands]
   }
 
-  /** The place unknown: the pages in view first (from NEAR_SOUNDS); elsewhere in the Quran only from AWAY_SOUNDS,
-   * and when it fits clearly better than the best place on them. No pages given: the whole Quran, as ever. */
+  /** Locator.clear, and the best place fits `lead` sounds better than the next (the candidates come best first). */
+  private clearBy(cands: Place[], n: number, lead: number): boolean {
+    return this.loc.clear(cands, n) && (cands.length < 2 || (cands[0].score - cands[1].score) * n >= lead - 0.05)
+  }
+
+  /** The place unknown: a place that fits FIRST_LEAD sounds better than any other; the pages in view first (from
+   * NEAR_SOUNDS, unless a place elsewhere fits NEAR_BEAT sounds better); elsewhere in the Quran only from AWAY_SOUNDS,
+   * and when it fits clearly better than the best place on them. No pages given: the whole Quran. */
   private findFirst(q: Uint8Array): [Place | null, Place[]] {
-    if (this.near === null) return this.find(q)
-    const [here, mine] = this.find(q, { within: this.near }, NEAR_SOUNDS)
-    if (here !== null) return [here, mine]
-    let [far, others] = this.find(q, {}, AWAY_SOUNDS)
+    if (this.near === null) return this.find(q, {}, 0, FIRST_LEAD)
+    const [here, mine] = this.find(q, { within: this.near }, NEAR_SOUNDS, FIRST_LEAD)
+    if (here !== null && !this.betterElsewhere(q, here)) return [here, mine]
+    let [far, others] = this.find(q, {}, AWAY_SOUNDS, FIRST_LEAD)
     if (far !== null && mine.length && mine[0].score > far.score - NEAR_MARGIN) far = null
     const both = [...mine, ...others.filter((o) => !mine.some((m) => m.w0 <= o.w1 && o.w0 <= m.w1))]
     return [far, both.sort((x, y) => y.score - x.score)]
+  }
+
+  /** A place off `here` fits the phrase NEAR_BEAT sounds better. */
+  private betterElsewhere(q: Uint8Array, here: Place): boolean {
+    const other = this.loc.candidates(q, 5, this.within !== null ? { within: this.within } : {})
+      .find((o) => o.w1 < here.w0 || o.w0 > here.w1)
+    return other !== undefined && (other.score - here.score) * q.length >= NEAR_BEAT - 0.05
   }
 
   /** How many of the phrase's first sounds are the isti'adha, the basmala, or both, said before the words the reciter

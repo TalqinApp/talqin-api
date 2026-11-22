@@ -58,6 +58,10 @@ NEAR_SOUNDS = 14  # the place unknown, the pages in view given: a place on them 
 AWAY_SOUNDS = 25  # ...off them only from this many (a few words fit many places in the Quran, and the reader most
 # likely recites what they look at), and only when it fits better than the best place on them by
 NEAR_MARGIN = 0.1  # this much (a refrain said on the page: not its look-alike in another surah)
+FIRST_LEAD = 3  # the place unknown: a place only when it fits this many sounds better than the next best (a few words
+# can fit two places a sound apart: الٓمٓ ذلك in 2:1 and الٓمٓ اللّه in 3:1)
+NEAR_BEAT = 2  # ...and a place on the pages in view waits while one elsewhere fits this many sounds better (the reader
+# reciting another page)
 INF = math.inf
 
 Token = namedtuple("Token", "c t")  # a sound (its character) and when it was heard (seconds from the start)
@@ -436,13 +440,13 @@ class Tracker:
         return [{"type": "interim", "word": found.w1, "said": [found.w0, found.w1], "found": True},
                 *self.place(found.w0, found.w1, True)]
 
-    def find(self, q, only=None, skip=None, within=None, min_sounds=0):
+    def find(self, q, only=None, skip=None, within=None, min_sounds=0, lead=0):
         """find_in, and again without a و and its vowel at the start of the phrase when that fits better: the model often
         writes one that was not said as a phrase begins (يا أيها heard as wa-ya ayyuha)."""
-        full = self.find_in(q, only, skip, within, min_sounds)
+        full = self.find_in(q, only, skip, within, min_sounds, lead)
         if full[0] is not None or not self.lead_w(q):
             return full
-        rest = self.find_in(q[2:], only, skip, within, min_sounds)
+        rest = self.find_in(q[2:], only, skip, within, min_sounds, lead)
         better = bool(rest[1]) and (not full[1] or rest[1][0].score > full[1][0].score)
         return rest if rest[0] is not None or better else full
 
@@ -450,33 +454,46 @@ class Tracker:
         """The phrase starts with a و and a short vowel, and goes on past them."""
         return len(q) > 6 and q[0] == self.s.code("w") and any(q[1] == self.s.code(v) for v in "aiu")
 
-    def find_in(self, q, only=None, skip=None, within=None, min_sounds=0):
+    def find_in(self, q, only=None, skip=None, within=None, min_sounds=0, lead=0):
         """session.find: a clear place in the whole Quran (only in surah `only`, or in all but surah `skip`, or within
-        sounds `within`; a lesson's own range wins), from `min_sounds` heard, else with the phrases just before it."""
+        sounds `within`; a lesson's own range wins), from `min_sounds` heard, fitting `lead` sounds better than the next
+        best place, else with the phrases just before it."""
         within = self.within if self.within is not None else within
         cands = self.loc.candidates(q, 5, only=only, skip=skip, within=within)
-        if len(q) >= min_sounds and self.loc.clear(cands, len(q)):
+        if len(q) >= min_sounds and self.clear_by(cands, len(q), lead):
             return cands[0], cands
         if self.recent:
             ctx = "".join(self.recent) + q
             wide = self.loc.candidates(ctx, 5, only=only, skip=skip, within=within)
-            if len(ctx) >= min_sounds and self.loc.clear(wide, len(ctx)):
+            if len(ctx) >= min_sounds and self.clear_by(wide, len(ctx), lead):
                 return self.loc.follow(q, self.s.word_start[wide[0].w0], within), wide
         return None, cands
 
+    def clear_by(self, cands, n, lead):
+        """Locator.clear, and the best place fits `lead` sounds better than the next (the candidates come best first)."""
+        return self.loc.clear(cands, n) and (len(cands) < 2 or (cands[0].score - cands[1].score) * n >= lead - 0.05)
+
     def find_first(self, q):
-        """The place unknown: the pages in view first (from NEAR_SOUNDS); elsewhere in the Quran only from AWAY_SOUNDS,
-        and when it fits clearly better than the best place on them. No pages given: the whole Quran, as ever."""
+        """The place unknown: a place that fits FIRST_LEAD sounds better than any other; the pages in view first (from
+        NEAR_SOUNDS, unless a place elsewhere fits NEAR_BEAT sounds better); elsewhere in the Quran only from
+        AWAY_SOUNDS, and when it fits clearly better than the best place on them. No pages given: the whole Quran."""
         if self.near is None:
-            return self.find(q)
-        here, mine = self.find(q, within=self.near, min_sounds=NEAR_SOUNDS)
-        if here is not None:
+            return self.find(q, lead=FIRST_LEAD)
+        here, mine = self.find(q, within=self.near, min_sounds=NEAR_SOUNDS, lead=FIRST_LEAD)
+        if here is not None and not self.better_elsewhere(q, here):
             return here, mine
-        far, others = self.find(q, min_sounds=AWAY_SOUNDS)
+        far, others = self.find(q, min_sounds=AWAY_SOUNDS, lead=FIRST_LEAD)
         if far is not None and mine and mine[0].score > far.score - NEAR_MARGIN:
             far = None
         both = mine + [o for o in others if not any(m.w0 <= o.w1 and o.w0 <= m.w1 for m in mine)]
         return far, sorted(both, key=lambda c: -c.score)
+
+    def better_elsewhere(self, q, here):
+        """A place off `here` fits the phrase NEAR_BEAT sounds better."""
+        for o in self.loc.candidates(q, 5, within=self.within):
+            if o.w1 < here.w0 or o.w0 > here.w1:
+                return (o.score - here.score) * len(q) >= NEAR_BEAT - 0.05
+        return False
 
     def before(self, q, going):
         """How many of the phrase's first sounds are the isti'adha, the basmala, or both, said before the words the

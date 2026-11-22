@@ -52,6 +52,10 @@ const int _nearSounds = 14; // the place unknown, the pages in view given: a pla
 const int _awaySounds = 25; // ...off them only from this many (a few words fit many places in the Quran, and the reader
 // most likely recites what they look at), and only when it fits better than the best place on them by
 const double _nearMargin = 0.1; // this much (a refrain said on the page: not its look-alike in another surah)
+const int _firstLead = 3; // the place unknown: a place only when it fits this many sounds better than the next best (a
+// few words can fit two places a sound apart: الٓمٓ ذلك in 2:1 and الٓمٓ اللّه in 3:1)
+const int _nearBeat = 2; // ...and a place on the pages in view waits while one elsewhere fits this many sounds better
+// (the reader reciting another page)
 
 /// What the device does on its own. Reciting from memory, the server judges every phrase and is told where the device
 /// heard the reciter; following and finding, the device does it all.
@@ -467,10 +471,10 @@ class Tracker {
   /// the phrases just before it.
   /// _findIn, and again without a و and its vowel at the start of the phrase when that fits better: the model often
   /// writes one that was not said as a phrase begins (يا أيها heard as wa-ya ayyuha).
-  (Place?, List<Place>) _find(Uint8List q, {int? only, int? skip, (int, int)? within, int min = 0}) {
-    final full = _findIn(q, only: only, skip: skip, within: within, min: min);
+  (Place?, List<Place>) _find(Uint8List q, {int? only, int? skip, (int, int)? within, int min = 0, int lead = 0}) {
+    final full = _findIn(q, only: only, skip: skip, within: within, min: min, lead: lead);
     if (full.$1 != null || !_leadW(q)) return full;
-    final rest = _findIn(Uint8List.sublistView(q, 2), only: only, skip: skip, within: within, min: min);
+    final rest = _findIn(Uint8List.sublistView(q, 2), only: only, skip: skip, within: within, min: min, lead: lead);
     final better = rest.$2.isNotEmpty && (full.$2.isEmpty || rest.$2[0].score > full.$2[0].score);
     return rest.$1 != null || better ? rest : full;
   }
@@ -479,30 +483,35 @@ class Tracker {
   bool _leadW(Uint8List q) =>
       q.length > 6 && q[0] == s.codeOf('w') && const ['a', 'i', 'u'].any((v) => q[1] == s.codeOf(v));
 
-  /// ...within sounds [within] (a lesson's own range wins), from [min] sounds heard (with the phrases just before it,
-  /// when they are searched with it).
-  (Place?, List<Place>) _findIn(Uint8List q, {int? only, int? skip, (int, int)? within, int min = 0}) {
+  /// ...within sounds [within] (a lesson's own range wins), from [min] sounds heard, fitting [lead] sounds better than
+  /// the next best place (with the phrases just before it, when they are searched with it).
+  (Place?, List<Place>) _findIn(Uint8List q, {int? only, int? skip, (int, int)? within, int min = 0, int lead = 0}) {
     final range = _within ?? within;
     final cands = loc.candidates(q, only: only, skip: skip, within: range);
-    if (q.length >= min && loc.clear(cands, q.length)) return (cands[0], cands);
+    if (q.length >= min && _clearBy(cands, q.length, lead)) return (cands[0], cands);
     if (_recent.isNotEmpty) {
       final ctx = _join([..._recent, q]);
       final wide = loc.candidates(ctx, only: only, skip: skip, within: range);
-      if (ctx.length >= min && loc.clear(wide, ctx.length)) {
+      if (ctx.length >= min && _clearBy(wide, ctx.length, lead)) {
         return (loc.follow(q, s.wordStart[wide[0].w0], within: range), wide);
       }
     }
     return (null, cands);
   }
 
-  /// The place unknown: the pages in view first (from [_nearSounds]); elsewhere in the Quran only from [_awaySounds],
-  /// and when it fits clearly better than the best place on them. No pages given: the whole Quran, as ever.
+  /// Locator.clear, and the best place fits [lead] sounds better than the next (the candidates come best first).
+  bool _clearBy(List<Place> cands, int n, int lead) =>
+      loc.clear(cands, n) && (cands.length < 2 || (cands[0].score - cands[1].score) * n >= lead - 0.05);
+
+  /// The place unknown: a place that fits [_firstLead] sounds better than any other; the pages in view first (from
+  /// [_nearSounds], unless a place elsewhere fits [_nearBeat] sounds better); elsewhere in the Quran only from
+  /// [_awaySounds], and when it fits clearly better than the best place on them. No pages given: the whole Quran.
   (Place?, List<Place>) _findFirst(Uint8List q) {
     final near = _near;
-    if (near == null) return _find(q);
-    final (here, mine) = _find(q, within: near, min: _nearSounds);
-    if (here != null) return (here, mine);
-    var (far, others) = _find(q, min: _awaySounds);
+    if (near == null) return _find(q, lead: _firstLead);
+    final (here, mine) = _find(q, within: near, min: _nearSounds, lead: _firstLead);
+    if (here != null && !_betterElsewhere(q, here)) return (here, mine);
+    var (far, others) = _find(q, min: _awaySounds, lead: _firstLead);
     if (far != null && mine.isNotEmpty && mine[0].score > far.score - _nearMargin) far = null;
     final both = [
       ...mine,
@@ -511,6 +520,14 @@ class Tracker {
     ];
     stableSort<Place>(both, (x, y) => _sign(y.score - x.score));
     return (far, both);
+  }
+
+  /// A place off [here] fits the phrase [_nearBeat] sounds better.
+  bool _betterElsewhere(Uint8List q, Place here) {
+    for (final o in loc.candidates(q, within: _within)) {
+      if (o.w1 < here.w0 || o.w0 > here.w1) return (o.score - here.score) * q.length >= _nearBeat - 0.05;
+    }
+    return false;
   }
 
   /// How many of the phrase's first sounds are the isti'adha, the basmala, or both, said before the words the reciter
