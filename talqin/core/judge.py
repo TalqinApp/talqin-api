@@ -14,7 +14,9 @@ the judge's own (docs/protocol.md):
                                                   time per account, the newest)
 What a recitation uses is kept for the plan as it goes (every FLUSH_S seconds) and at its end.
 
-Settings: TALQIN_LINE (line:8200; none: no checking here), TALQIN_CHECK_APP (1.3.0: older apps never check here).
+Settings: TALQIN_LINE (line:8200; none: no checking here), TALQIN_CHECK_APP (1.3.0: older apps never check here),
+TALQIN_MISTAKES (open; soon: closed to readers while the models are improved, the apps say it is coming soon; the
+staff's test readers still check, and the judge's own pages are not this server's).
 websockets (the judge's client) comes with uvicorn[standard].
 """
 import asyncio
@@ -30,6 +32,7 @@ from websockets.asyncio.client import connect
 LINE = os.environ.get("TALQIN_LINE", "")
 CHECK_APP = os.environ.get("TALQIN_CHECK_APP", "1.3.0")
 STAFF = os.environ.get("TALQIN_STAFF_TOKEN", "")
+MISTAKES = os.environ.get("TALQIN_MISTAKES", "open")  # "soon": closed to readers for now (soon())
 RANK = {"pro": 0, "medium": 0, "basic": 1, "trial": 2}
 KEEP_S = 150  # audio kept while waiting in line, at most (the trial waits up to 2 minutes)
 KEEP_ITEMS = 6000  # ...and messages (an app sends about 10 a second: a client sending tiny ones is cut off there)
@@ -80,9 +83,15 @@ def line_status():
     return st
 
 
+def soon():
+    """Checking is closed to readers on purpose (TALQIN_MISTAKES=soon): GET /v1/riwayat's "mistakes_soon", the apps
+    saying it is coming soon (the models are being improved). TALQIN_MISTAKES=open opens it again."""
+    return MISTAKES == "soon"
+
+
 def can_check(app):
     """Does this server check mistakes for this app version now: GET /v1/riwayat's "mistakes"."""
-    return new_enough(app) and bool(line_status().get("up"))
+    return not soon() and new_enough(app) and bool(line_status().get("up"))
 
 
 class Who:
@@ -99,7 +108,8 @@ class Who:
 
 async def may_check(start):
     """Who asks to check, and may they: a Who, or why not: "app" (an app from before checking here: answered as
-    before, "mistakes-unavailable"), or one of following's whys ("sign-in", "plan", "limit")."""
+    before, "mistakes-unavailable"), "soon" (closed to readers for now: the same), or one of following's whys
+    ("sign-in", "plan", "limit")."""
     t = start.get("test")
     if isinstance(t, dict) and STAFF and hmac.compare_digest(str(t.get("key", "")).encode(), STAFF.encode()):
         # a test reader (real_path_test/users.py on the server): the staff's key, any plan
@@ -107,6 +117,8 @@ async def may_check(start):
         plan = str(t.get("plan", "pro"))
         return Who(f"test:{str(t.get('who', ''))[:40]}", plan, t.get("words"), t.get("seconds"),
                    features=FEATURES.get(plan, ()))
+    if soon():
+        return "soon"  # closed to readers for now: answered as an app from before checking here
     if not new_enough(start.get("app")):
         return "app"
     return await checks(start)
@@ -184,7 +196,7 @@ class Relay:
             log(error=f"may_check: {ex!r}"[:200])
             await self.say({"type": "following", "why": "down"})
             return "answered"
-        if who == "app":
+        if who in ("app", "soon"):
             return "no"
         if not isinstance(who, Who):
             await self.say({"type": "following", "why": who})

@@ -233,6 +233,25 @@ def test_old_apps_and_readers_without_a_plan(setup):
     assert b.judged == []
 
 
+def test_closed_for_now(setup, monkeypatch):
+    """TALQIN_MISTAKES=soon: no reader checks (the apps are told it is coming soon), the staff's test readers do."""
+    b, client, inboxes = setup()
+    monkeypatch.setattr(judge, "MISTAKES", "soon")
+    assert judge.can_check("1.3.2") is False
+    assert judge.soon()
+    with client.websocket_connect("/v1/riwayat/warsh/recite") as ws:
+        reader = {"type": "start", "word": 3, "check": True, "app": "1.3.2"}
+        ws.send_text(json.dumps(reader))  # answered by the follow session: "mistakes-unavailable"
+        ws.send_text(json.dumps(start()))
+        assert ws.receive_json() == {"type": "started"}  # the staff's test reader: judged
+        ws.send_text(json.dumps({"type": "stop"}))
+        until(ws, "done")
+    assert inboxes[0].get() == ("control", reader)
+    assert len(b.judged) == 1
+    monkeypatch.setattr(judge, "MISTAKES", "open")  # open again: as before
+    assert judge.can_check("1.3.2") is True
+
+
 def test_no_line_no_checking(setup, monkeypatch):
     b, client, _ = setup()
     monkeypatch.setattr(judge, "LINE", "127.0.0.1:1")  # nothing there

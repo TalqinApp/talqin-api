@@ -6,7 +6,8 @@ Run:  uvicorn talqin.core.app:app   (deploy/README.md; the data from `python -m 
 
   GET /v1/config                          what the apps need to know: the website, the oldest app version still served
   GET /v1/riwayat                         the riwayat here: names, streaming model, whether mistakes can be checked
-                                          (for apps from TALQIN_CHECK_APP on, header X-Talqin-App, while a judge answers)
+                                          (for apps from TALQIN_CHECK_APP on, header X-Talqin-App, while a judge answers;
+                                          "mistakes_soon": closed for now, TALQIN_MISTAKES=soon, judge.py)
   GET /v1/riwayat/{id}                    one of them
   GET /v1/riwayat/{id}/quran              the text to show
   GET /v1/riwayat/{id}/sounds             the Quran as sounds, for following
@@ -78,7 +79,7 @@ class Core:
         r = self.riwayah
         # "model": the judging model, none here (apps from before "mistakes" expect the field)
         return {"id": r.id, "name": r.name, "short": r.short, "model": {"name": "", "device": "", "int8": False},
-                "mistakes": mistakes, "stream": self.stream.info(), "audio": AUDIO}
+                "mistakes": mistakes, "mistakes_soon": judge.soon(), "stream": self.stream.info(), "audio": AUDIO}
 
 
 cores = {}  # riwayah id -> Core, the default riwayah first
