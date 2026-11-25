@@ -1,5 +1,6 @@
-"""The plans: what each reader may do, and how much of it is left. Following is free for everyone. Memorization plans,
-streaks and statistics need Basic. Mistake checking: the trial (7 days, 100 words a day, once per account and per
+"""The plans: what each reader may do, and how much of it is left. Following is free for everyone, and the daily wird
+(choosing it, its progress, its reminder: "wird") for every reader with an account. Memorization plans, the day
+streaks and the statistics need Basic. Mistake checking: the trial (7 days, 100 words a day, once per account and per
 phone, from the first checking recitation; only while payments are open: billing.open_now()), Basic (100 words a day), Medium (5 hours a week), Pro (12 hours a week,
 and its saved mistakes). Prices and amounts are settings. A reader's plan at any moment is the best one running: paid
 (Chargily), given by the staff, or the launch's; else the trial while it lasts; else Free.
@@ -16,7 +17,7 @@ time): a day from midnight, a week from Sunday.
                        back, features; the launch (open, given to them)
   POST /v1/me/launch   the launch's free Pro for this reader (talqin.app/free); their plan as GET /v1/me/plan says it
 
-Settings: PLAN_PRICES (basic:300,medium:750,pro:850), WORDS_DAY (trial:100,basic:100), HOURS_WEEK (medium:5,pro:12),
+Settings: PLAN_PRICES (basic:350,medium:750,pro:900), WORDS_DAY (trial:100,basic:100), HOURS_WEEK (medium:5,pro:12),
 TRIAL_DAYS (7), LAUNCH_UNTIL (2027-01-01T00:00:00+01:00), LAUNCH_PLAN (pro), LAUNCH_OPEN (1; 0: no new ones, those given
 keep theirs), PAYMENTS_FROM (2027-01-01).
 """
@@ -34,11 +35,12 @@ DZ = timezone(timedelta(hours=1))  # Algeria: UTC+1 all year
 PAID = ("basic", "medium", "pro")  # in order: each has everything of those before it
 ORDER = {"free": 0, "trial": 0, "basic": 1, "medium": 2, "pro": 3}
 FEATURES = {
-    "free": [],
-    "trial": ["checking"],
-    "basic": ["memorization", "streaks", "statistics", "checking"],
-    "medium": ["memorization", "streaks", "statistics", "checking", "voice_session"],
-    "pro": ["memorization", "streaks", "statistics", "checking", "voice_session", "voice_history", "mistake_stats"],
+    "free": ["wird"],  # the daily wird, for everyone
+    "trial": ["wird", "checking"],
+    "basic": ["wird", "memorization", "streaks", "statistics", "checking"],
+    "medium": ["wird", "memorization", "streaks", "statistics", "checking", "voice_session"],
+    "pro": ["wird", "memorization", "streaks", "statistics", "checking", "voice_session", "voice_history",
+            "mistake_stats"],
 }
 
 
@@ -52,7 +54,7 @@ def setting(name, default, kind=int):
     return out
 
 
-PRICES = setting("PLAN_PRICES", "basic:300,medium:750,pro:850")
+PRICES = setting("PLAN_PRICES", "basic:350,medium:750,pro:900")
 WORDS_DAY = setting("WORDS_DAY", "trial:100,basic:100")
 HOURS_WEEK = setting("HOURS_WEEK", "medium:5,pro:12", float)
 TRIAL_DAYS = int(os.environ.get("TRIAL_DAYS", "7"))

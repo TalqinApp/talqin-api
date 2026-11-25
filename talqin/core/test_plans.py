@@ -71,7 +71,7 @@ def test_the_trial_once_per_account_and_phone(db):
         assert not plans.start_trial(conn, "b", "phone-1")  # another account on the same phone
         assert plans.start_trial(conn, "c", "phone-2")
     p = plan(db, "a", datetime.now(DZ))
-    assert p.name == "trial" and not p.trial_free and p.features == ["checking"]
+    assert p.name == "trial" and not p.trial_free and p.features == ["wird", "checking"]
     assert p.json()["trial"]["days_left"] == 7
     assert plan(db, "a", datetime.now(DZ) + timedelta(days=7, minutes=1)).name == "free"
 
@@ -123,7 +123,7 @@ def test_the_staffs_extra_quota(db):
 def test_my_plan(client, db):
     assert client.get("/v1/me/plan").status_code == 401
     j = client.get("/v1/me/plan", headers=as_("a")).json()
-    assert j["plan"] == "free" and j["trial"]["available"] and j["features"] == [] and j["left"] is None
+    assert j["plan"] == "free" and j["trial"]["available"] and j["features"] == ["wird"] and j["left"] is None
     grant(db, "a", "pro", datetime.now(DZ) - timedelta(days=1), 30)
     plans.spend("a", 10, 1800)
     j = client.get("/v1/me/plan", headers=as_("a")).json()
@@ -132,14 +132,14 @@ def test_my_plan(client, db):
     assert j["used"] == {"words_today": 10, "hours_week": 0.5}
     assert j["checking_now"] is False  # no line here
     assert client.get("/v1/plans").json()["plans"][0] == {
-        "plan": "basic", "price": 300, "words_day": 100, "hours_week": None,
-        "features": ["memorization", "streaks", "statistics", "checking"]}
+        "plan": "basic", "price": 350, "words_day": 100, "hours_week": None,
+        "features": ["wird", "memorization", "streaks", "statistics", "checking"]}
 
 
-def test_what_free_cannot_sync_from_1_3_0(client, db):
+def test_what_free_cannot_sync_from_1_3_0(client, db):  # (the wird it can)
     new, old = {**as_("a"), "X-Talqin-App": "1.3.0"}, as_("a")
     assert client.get("/v1/me/docs/plans", headers=new).status_code == 403
-    assert client.get("/v1/me/docs/wird", headers=new).status_code == 403
+    assert client.get("/v1/me/docs/wird", headers=new).status_code == 200  # the daily wird: free
     assert client.post("/v1/me/sessions", headers=new, json={"sessions": []}).status_code == 403
     assert client.get("/v1/me/docs/bookmarks", headers=new).status_code == 200  # everyone
     assert client.get("/v1/me/docs/plans", headers=old).status_code == 200  # older apps: as before

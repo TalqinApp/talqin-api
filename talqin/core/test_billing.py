@@ -28,6 +28,10 @@ def client(monkeypatch):
     monkeypatch.setattr(accounts, "DATABASE", URL)
     monkeypatch.setattr(recordings, "STAFF_TOKEN", "staff-key")
     monkeypatch.setattr(billing, "MODE", "live")  # (test mode: only testers, test_security.py)
+    # the sums below are worked out with these prices (the real ones are a setting)
+    old = {"basic": 300, "medium": 750, "pro": 850}
+    monkeypatch.setattr(plans, "PRICES", old)
+    monkeypatch.setattr(billing, "PRICES", old)
     monkeypatch.setattr(billing, "KEY", SECRET)
     asked = []
 

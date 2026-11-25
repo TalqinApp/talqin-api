@@ -20,7 +20,7 @@ services:
       TALQIN_CHECK_APP: ${TALQIN_CHECK_APP:-1.3.0}  # older apps never check mistakes here
       TALQIN_MISTAKES: ${TALQIN_MISTAKES:-soon}  # mistake checking: open, or soon (closed; the apps say it is coming)
       MISTAKES_DIR: /data/mistakes
-      PLAN_PRICES: ${PLAN_PRICES:-basic:300,medium:750,pro:850}  # the plans (plans.py)
+      PLAN_PRICES: ${PLAN_PRICES:-basic:350,medium:750,pro:900}  # the plans (plans.py)
       WORDS_DAY: ${WORDS_DAY:-trial:100,basic:100}
       HOURS_WEEK: ${HOURS_WEEK:-medium:5,pro:12}
       TRIAL_DAYS: ${TRIAL_DAYS:-7}
@@ -70,6 +70,7 @@ services:
       OVERFLOW_AFTER: ${OVERFLOW_AFTER:-120}  # no RunPod yet: a reader waits for a place (not "full" after 20 s)
       TRIAL_WAIT: ${TRIAL_WAIT:-120}
       DISCORD_WEBHOOK_ALERTS: ${DISCORD_WEBHOOK_ALERTS:-}
+      JUDGE_ALERTS: ${JUDGE_ALERTS:-0}  # the judge down told on Discord: 1; off while mistake detection is closed
     expose:
       - "8200"
     depends_on:

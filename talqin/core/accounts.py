@@ -202,7 +202,9 @@ def seen(claims):
 
 
 plan_has = None  # plans.py: f(uid, feature) -> bool
-LOCKED = {"plans": "memorization", "wird": "streaks"}  # the documents a plan opens (bookmarks, reader: everyone)
+# the documents a plan opens (bookmarks, reader: everyone); the wird's: every plan, Free too (apps before 1.3.3 ask
+# for "streaks" themselves, so a Free reader's wird stays locked there)
+LOCKED = {"plans": "memorization", "wird": "wird"}
 
 
 def needs(feature, always=False):
