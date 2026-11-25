@@ -7,7 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from . import accounts, recordings, staff
+from . import accounts, plans, recordings, staff
 from .test_accounts import KEY, URL
 
 STAFF = {"Authorization": "Bearer staff-key", "X-Staff-User": "salim"}
@@ -19,6 +19,7 @@ def client(monkeypatch):
         pytest.skip("no TALQIN_TEST_DATABASE")
     monkeypatch.setattr(accounts, "signing_key", lambda t: KEY.public_key())
     monkeypatch.setattr(accounts, "DATABASE", URL)
+    monkeypatch.setattr(plans, "trial_on", lambda: True)  # payments open: the trial as it is then
     monkeypatch.setattr(recordings, "STAFF_TOKEN", "staff-key")
     accounts.open_db()
     with accounts.pool.connection() as conn:

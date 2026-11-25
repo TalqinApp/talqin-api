@@ -1,11 +1,11 @@
 """The plans: what each reader may do, and how much of it is left. Following is free for everyone. Memorization plans,
 streaks and statistics need Basic. Mistake checking: the trial (7 days, 100 words a day, once per account and per
-phone, from the first checking recitation), Basic (100 words a day), Medium (5 hours a week), Pro (12 hours a week,
+phone, from the first checking recitation; only while payments are open: billing.open_now()), Basic (100 words a day), Medium (5 hours a week), Pro (12 hours a week,
 and its saved mistakes). Prices and amounts are settings. A reader's plan at any moment is the best one running: paid
 (Chargily), given by the staff, or the launch's; else the trial while it lasts; else Free.
 
-The launch: until LAUNCH_UNTIL (2027), Pro is free for the readers who ask for it on talqin.app (once per account, until
-then). They wait in the line after those given a plan by the staff (and, from 2027, those who paid). Payments start on
+The launch: until LAUNCH_UNTIL, Pro is free for the readers who ask for it on talqin.app (once per account, until
+then: each one's end follows the setting, so moving it moves theirs; the apps and the site show no date). They wait in the line after those given a plan by the staff (and, from 2027, those who paid). Payments start on
 PAYMENTS_FROM.
 
 Words are those given a verdict; hours, the audio sent to a judge. Days and weeks are Algeria's (UTC+1, no summer
@@ -60,6 +60,12 @@ LAUNCH_UNTIL = datetime.fromisoformat(os.environ.get("LAUNCH_UNTIL", "2027-01-01
 LAUNCH_PLAN = os.environ.get("LAUNCH_PLAN", "pro")
 LAUNCH_OPEN = os.environ.get("LAUNCH_OPEN", "1") != "0"
 PAYMENTS_FROM = os.environ.get("PAYMENTS_FROM", "2027-01-01")
+
+
+def trial_on():
+    """Is there a trial now? Only while payments are open (CHARGILY_MODE test or live): a trial leads to paying."""
+    from .billing import open_now
+    return open_now()
 
 
 def launch_on(at=None):
@@ -198,8 +204,11 @@ def plan_of(conn, uid, at=None):
     """The reader's plan now (at): the best paid or given plan running (until the last of its grants ends; its source
     "launch" only when no other grant gives it), else the trial while it lasts, else Free."""
     at = at or now()
-    rows = conn.execute("""select plan, least(ended, ends), source from plan_grants where uid = %s and starts <= %s
-                           and %s < least(ended, ends)""", (uid, at, at)).fetchall()  # least() skips a null
+    # least() skips a null; the launch's grants end with the launch (LAUNCH_UNTIL as it is now)
+    rows = conn.execute("""select plan, end_at, source from (select plan, starts, source,
+                             least(ended, case when source = 'launch' then %s else ends end) as end_at
+                           from plan_grants where uid = %s) g where starts <= %s and %s < end_at""",
+                        (LAUNCH_UNTIL, uid, at, at)).fetchall()
     best, ends, source = "free", None, None
     for p, e, src in rows:
         if p in ORDER and (ORDER[p] > ORDER[best] or (p == best and e > ends)):
@@ -217,7 +226,7 @@ def plan_of(conn, uid, at=None):
     words = conn.execute("select coalesce(sum(words), 0) from usage where uid = %s and day = %s", (uid, day)).fetchone()[0]
     seconds = conn.execute("select coalesce(sum(seconds), 0) from usage where uid = %s and day >= %s and day <= %s",
                            (uid, week_start(day), day)).fetchone()[0]
-    return Plan(best, ends, trial_ends, trial_free=t is None, quota=q, words_today=int(words),
+    return Plan(best, ends, trial_ends, trial_free=t is None and trial_on(), quota=q, words_today=int(words),
                 seconds_week=float(seconds), at=at, source=source)
 
 
@@ -294,7 +303,9 @@ def plans_list():
     from .billing import open_now
     return {"plans": [{"plan": p, "price": PRICES.get(p), "words_day": WORDS_DAY.get(p), "hours_week": HOURS_WEEK.get(p),
                        "features": FEATURES[p]} for p in PAID],
-            "trial": {"days": TRIAL_DAYS, "words_day": WORDS_DAY.get("trial"), "features": FEATURES["trial"]},
+            # no trial now (payments not open): days 0, the apps say nothing of it
+            "trial": {"days": TRIAL_DAYS if trial_on() else 0, "words_day": WORDS_DAY.get("trial"),
+                      "features": FEATURES["trial"]},
             "launch": launch_json(),
             "payments": {"open": open_now(), "from": PAYMENTS_FROM},
             "currency": "DZD"}

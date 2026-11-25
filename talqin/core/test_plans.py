@@ -24,6 +24,7 @@ def db(monkeypatch):
         pytest.skip("no TALQIN_TEST_DATABASE")
     monkeypatch.setattr(accounts, "signing_key", lambda t: KEY.public_key())
     monkeypatch.setattr(accounts, "DATABASE", URL)
+    monkeypatch.setattr(plans, "trial_on", lambda: True)  # payments open: the trial as it is then
     accounts.open_db()
     with accounts.pool.connection() as conn:
         conn.execute("truncate readers, readers_gone, plan_grants, trials, usage, quota, staff_log cascade")
@@ -73,6 +74,15 @@ def test_the_trial_once_per_account_and_phone(db):
     assert p.name == "trial" and not p.trial_free and p.features == ["checking"]
     assert p.json()["trial"]["days_left"] == 7
     assert plan(db, "a", datetime.now(DZ) + timedelta(days=7, minutes=1)).name == "free"
+
+
+def test_no_trial_before_payments(client, db, monkeypatch):
+    monkeypatch.setattr(plans, "trial_on", lambda: False)  # payments not open yet
+    assert not plan(db, "a").trial_free
+    assert plans.who_checks(start("a")) == "plan"  # no trial started
+    assert client.get("/v1/plans").json()["trial"]["days"] == 0
+    with db.connection() as conn:
+        assert conn.execute("select count(*) from trials").fetchone()[0] == 0
 
 
 def test_words_a_day(db):
@@ -195,6 +205,12 @@ def test_the_launchs_free_pro_for_who_asks(client, db, monkeypatch):
     monkeypatch.setattr(plans, "LAUNCH_OPEN", False)
     assert client.post("/v1/me/launch", headers=as_("b")).status_code == 410
     assert client.get("/v1/me/plan", headers=as_("a")).json()["plan"] == "pro"
+    # the launch moved later: those given follow it
+    later = plans.now() + timedelta(days=400)
+    monkeypatch.setattr(plans, "LAUNCH_UNTIL", later)
+    grant_end = plan(db, "a", plans.now() + timedelta(days=200))
+    assert (grant_end.name, grant_end.ends) == ("pro", later)
     monkeypatch.setattr(plans, "LAUNCH_OPEN", True)
     monkeypatch.setattr(plans, "LAUNCH_UNTIL", plans.now() - timedelta(seconds=1))
     assert client.post("/v1/me/launch", headers=as_("b")).status_code == 410
+    assert plan(db, "a", plans.now()).source == "staff"  # the launch over: theirs too (the staff's Pro is left)
