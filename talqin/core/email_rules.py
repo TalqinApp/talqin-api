@@ -1,4 +1,4 @@
-"""Who may use Talqin with an email and a password (Firebase's email accounts; Google and GitHub sign-ins are not
+"""Who may use Talqin with an email and a password (Firebase's email accounts; Google's sign-ins are not
 concerned): the email confirmed (the link Firebase sends), at a known email provider (no throwaway addresses), and no
 other account with the same mailbox written another way (dots in a Gmail address, a +word after the name): one
 mailbox, one account, for the trial and the launch's free plan. accounts.py applies them to every sign-in.

@@ -1,6 +1,6 @@
 """Each reader's progress, kept for their account: the app's recitations (its statistics), daily wird and memorization
 plans; so it is there again on a new phone, and goes with the account. The reader is known by the Firebase ID token
-of their sign-in in the app (Google, GitHub, or an email and a password), checked against Google's public keys: it
+of their sign-in in the app (Google, or an email and a password), checked against Google's public keys: it
 gives their account's id (uid), name and email. The name and email are kept so the staff can see who the readers are
 (the dashboard reads them from the feed, recordings.py). An email-and-password account gets in once its email is
 confirmed, at a known provider, and no other account has the same mailbox (email_rules.py): else 403 with why

@@ -167,7 +167,7 @@ def test_an_email_account_only_confirmed_and_at_a_known_provider(client):
     with accounts.pool.connection() as conn:
         assert conn.execute("select count(*) from readers").fetchone()[0] == 0  # none of them kept
     assert client.get("/v1/me", headers=by_email("reader-a", "someone@gmail.com")).json() == {"sessions": 0, "docs": []}
-    # Google's and GitHub's sign-ins as before (no email rule: their accounts are their own)
+    # Google's sign-ins as before (no email rule: their accounts are their own)
     google = as_("reader-c", email="x@school.example", email_verified=True, firebase={"sign_in_provider": "google.com"})
     assert client.get("/v1/me", headers=google).status_code == 200
 
