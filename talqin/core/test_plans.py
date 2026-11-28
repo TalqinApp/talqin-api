@@ -147,8 +147,8 @@ def test_what_free_cannot_sync_from_1_3_0(client, db):  # (the wird it can)
     assert client.get("/v1/me/docs/plans", headers=new).status_code == 200
 
 
-def start(uid=None, phone="phone-1"):
-    s = {"type": "start", "check": True, "app": "1.3.0", "phone": phone}
+def start(uid=None, phone="phone-1", device="a1" * 16):
+    s = {"type": "start", "check": True, "app": "1.3.0", "phone": phone, "device": device, "platform": "android"}
     if uid:
         s["auth"] = token(uid)
     return s
@@ -158,6 +158,9 @@ def test_who_may_check(db):
     assert plans.who_checks(start()) == "sign-in"
     w = plans.who_checks(start("a"))  # Free, never tried: the trial starts now
     assert w.plan == "trial" and w.rank == 2 and w.left_words == 100 and w.left_s is None
+    # only on the device holding the account's place (another phone: signed out there), and a device must be named
+    assert plans.who_checks(start("a", device="b" * 32)) == "sign-in"
+    assert plans.who_checks(start("a", device=None)) == "sign-in"
     assert plans.who_checks(start("b")) == "plan"  # a new account on the same phone: no trial
     w.spent(100, 60)
     w = plans.who_checks(start("a"))

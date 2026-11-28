@@ -246,7 +246,7 @@ def clip(mid: int, uid: str = Depends(_needs("voice_history"))):
 
 
 @router.delete("")
-def delete_all(uid: str = Depends(accounts.reader)):
+def delete_all(uid: str = Depends(accounts.device_reader)):
     with accounts.pool.connection() as conn:
         n = conn.execute("delete from mistakes where uid = %s", (uid,)).rowcount
     _remove_folder(uid)

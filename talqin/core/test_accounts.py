@@ -35,8 +35,15 @@ def by_email(uid, email, verified=True):
                firebase={"sign_in_provider": "password", "identities": {"email": [email]}})
 
 
-def as_(uid, **kw):
-    return {"Authorization": f"Bearer {token(uid, **kw)}"}
+PHONE = "a1" * 16  # the device the tests' readers are on, unless said (an install's random id)
+
+
+def as_(uid, device=PHONE, platform="android", **kw):
+    """Signed in as [uid], on [device] (an app's headers); device None: no device named (the website)."""
+    h = {"Authorization": f"Bearer {token(uid, **kw)}"}
+    if device is not None:
+        h.update({"X-Talqin-Device": device, "X-Talqin-Platform": platform})
+    return h
 
 
 @pytest.fixture
@@ -197,3 +204,41 @@ def test_readers_kept_before_get_their_mailbox(client):
     accounts.open_db()  # the next start fills it in
     r = client.get("/v1/me", headers=by_email("reader-b", "oldone@gmail.com"))
     assert (r.status_code, r.json()) == (403, {"detail": "email-taken"})
+
+
+def test_one_phone_and_one_browser_at_a_time(client):
+    a, b, c, d = ("a" * 32, "b" * 32, "c" * 32, "d" * 32)
+    docs = "/v1/me/docs/bookmarks"
+    # no device holds the place yet: the first to come takes it
+    assert client.get("/v1/me/device", headers=as_("r", a)).json() == {"slot": "phone", "mine": False, "other": False}
+    assert client.get(docs, headers=as_("r", a)).status_code == 200
+    assert client.get("/v1/me/device", headers=as_("r", a)).json()["mine"] is True
+    # another phone: asked first (other), refused until it takes the place, and then the first one is
+    assert client.get("/v1/me/device", headers=as_("r", b)).json() == {"slot": "phone", "mine": False, "other": True}
+    r = client.get(docs, headers=as_("r", b))
+    assert (r.status_code, r.json()["detail"]) == (401, "device-replaced")
+    assert client.post("/v1/me/device", headers=as_("r", b)).json()["mine"] is True
+    assert client.get(docs, headers=as_("r", b)).status_code == 200
+    assert client.get(docs, headers=as_("r", a)).json()["detail"] == "device-replaced"
+    assert client.get(docs, headers=as_("r", a, platform="ios")).json()["detail"] == "device-replaced"  # a phone too
+    # a browser beside the phone; a second browser takes the first one's place, the phone stays
+    assert client.get(docs, headers=as_("r", c, platform="web")).status_code == 200
+    assert client.post("/v1/me/device", headers=as_("r", d, platform="web")).status_code == 200
+    assert client.get(docs, headers=as_("r", c, platform="web")).json()["detail"] == "device-replaced"
+    assert client.get(docs, headers=as_("r", b)).status_code == 200
+    # another reader's places are their own
+    assert client.get(docs, headers=as_("s", a)).status_code == 200
+    # no device named: no progress (what the account is, its plan: the website's, as before)
+    assert client.get(docs, headers=as_("r", None)).json()["detail"] == "device-unknown"
+    assert client.get(docs, headers=as_("r", "not-an-id")).json()["detail"] == "device-unknown"
+    assert client.get(docs, headers=as_("r", a, platform="windows")).json()["detail"] == "device-unknown"
+    assert client.get("/v1/me", headers=as_("r", None)).status_code == 200
+    # signing out leaves the place (only the device holding it can): the next phone is not asked
+    client.delete("/v1/me/device", headers=as_("r", a))
+    assert client.get("/v1/me/device", headers=as_("r", a)).json()["other"] is True  # b's still
+    client.delete("/v1/me/device", headers=as_("r", b))
+    assert client.get("/v1/me/device", headers=as_("r", a)).json() == {"slot": "phone", "mine": False, "other": False}
+    # the account deleted: its places too
+    client.delete("/v1/me", headers=as_("r", a))
+    with accounts.pool.connection() as conn:
+        assert conn.execute("select count(*) from reader_devices where uid = 'r'").fetchone()[0] == 0

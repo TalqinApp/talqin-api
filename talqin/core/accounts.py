@@ -12,8 +12,18 @@ confirmed, at a known provider, and no other account has the same mailbox (email
                                    their recitations, and what they said about themselves) and its version (0: none yet)
   PUT    /v1/me/docs/{kind}        its next version, only over the version the app read (else 409 with the newer one)
   GET    /v1/me                    what is kept: how many recitations, which documents
+  GET    /v1/me/device             this device and the account: its kind's place held by it, by another, or by none
+  POST   /v1/me/device             this device takes its kind's place (the other one there is signed out)
+  DELETE /v1/me/device             this device leaves its place (signing out)
   DELETE /v1/me?recordings=keep    everything kept for the account; its shared recordings too, unless "keep" (then
                                    they stay for training, linked to no one)
+
+One account, one phone and one browser at a time: each signed-in request of the app names its device (X-Talqin-Device,
+the install's random id) and its kind (X-Talqin-Platform: android, ios, web). An account's place for that kind is held
+by one device, the last to take it (POST /v1/me/device, after the reader says so on the new one); the progress kept
+here (recitations, documents, saved mistakes) answers another device 401 "device-replaced", and the app there signs
+out. A place no device holds is taken by the first that asks. The plan, the launch's gift and paying (the website
+too, which is no device), and the shared recordings (given for training: older apps keep sending them) need none.
 
 Settings: TALQIN_DATABASE (PostgreSQL, like postgresql://talqin:password@db/talqin), FIREBASE_PROJECT (talqin-signin).
 Without TALQIN_DATABASE these answer 503, and the rest of the API works as before.
@@ -46,6 +56,8 @@ MAX_KEPT = 200_000  # recitations kept for one reader
 MAX_DOC = 2_000_000  # bytes of a document's JSON
 MAX_DOCS = {"reader": 4096}  # ...smaller for these (a few choices)
 UID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")  # an account id (Firebase's: 28 letters and digits); it names folders
+DEVICE = re.compile(r"^[0-9a-f]{32}$")  # an install's random id (the app's Settings.deviceId: 16 bytes in hex)
+SLOTS = {"android": "phone", "ios": "phone", "web": "web"}  # one phone and one browser at a time for each account
 
 SCHEMA = """
 create table if not exists readers (
@@ -84,6 +96,13 @@ create table if not exists docs (
 create table if not exists readers_gone (
   uid text primary key,
   at timestamptz not null default now());
+-- the device each account is signed in on, one for each kind (slot: phone, web); a newer one takes its place
+create table if not exists reader_devices (
+  uid text not null references readers on delete cascade,
+  slot text not null,
+  device text not null,
+  since timestamptz not null default now(),
+  primary key (uid, slot));
 """
 
 pool = None
@@ -201,6 +220,42 @@ def seen(claims):
     return uid
 
 
+def slot_of(platform, device):
+    """The place a device takes (phone, web) and its id, from the app's headers (or a recitation's start message);
+    401 when they are missing or not an app's."""
+    slot = SLOTS.get(str(platform))
+    if slot is None or not isinstance(device, str) or not DEVICE.match(device):
+        raise HTTPException(401, "device-unknown")
+    return slot, device
+
+
+def holder(conn, uid, slot):
+    """The device holding the account's place of this kind, or None."""
+    row = conn.execute("select device from reader_devices where uid = %s and slot = %s", (uid, slot)).fetchone()
+    return row[0] if row else None
+
+
+def device_ok(uid, platform, device):
+    """This device holds the account's place of its kind (an empty place is taken by it at once); False when another
+    device took it. 401 when the device is not named."""
+    slot, device = slot_of(platform, device)
+    with pool.connection() as conn:
+        held = holder(conn, uid, slot)
+        if held is None:  # the first to come: theirs (two at once: the first insert wins, the other reads it)
+            conn.execute("insert into reader_devices (uid, slot, device) values (%s, %s, %s) on conflict do nothing",
+                         (uid, slot, device))
+            held = holder(conn, uid, slot)
+    return held == device
+
+
+def device_reader(uid: str = Depends(reader), x_talqin_device: str = Header(default=""),
+                  x_talqin_platform: str = Header(default="")):
+    """The signed-in reader, on the device that holds their place (401 "device-replaced" on another one)."""
+    if not device_ok(uid, x_talqin_platform, x_talqin_device):
+        raise HTTPException(401, "device-replaced")
+    return uid
+
+
 plan_has = None  # plans.py: f(uid, feature) -> bool
 # the documents a plan opens (bookmarks, reader: everyone); the wird's: every plan, Free too (apps before 1.3.3 ask
 # for "streaks" themselves, so a Free reader's wird stays locked there)
@@ -210,13 +265,13 @@ LOCKED = {"plans": "memorization", "wird": "wird"}
 def needs(feature, always=False):
     """The signed-in reader, when their plan has this feature: for apps from 1.3.0 on (X-Talqin-App; 403 "plan"
     otherwise); older apps as before, until they are stopped (always: every app)."""
-    def dep(uid: str = Depends(reader), x_talqin_app: str = Header(default="")):
+    def dep(uid: str = Depends(device_reader), x_talqin_app: str = Header(default="")):
         _lock(uid, "9" if always else x_talqin_app, feature)
         return uid
     return dep
 
 
-def doc_reader(kind: str, uid: str = Depends(reader), x_talqin_app: str = Header(default="")):
+def doc_reader(kind: str, uid: str = Depends(device_reader), x_talqin_app: str = Header(default="")):
     _lock(uid, x_talqin_app, LOCKED.get(kind))
     return uid
 
@@ -291,6 +346,37 @@ def put_doc(kind: str, body: Doc, uid: str = Depends(doc_reader)):
                         on conflict (uid, kind) do update set version = excluded.version, data = excluded.data,
                         updated = now()""", (uid, kind, now + 1, Jsonb(body.data)))
     return {"version": now + 1}
+
+
+@router.get("/device")
+def device_state(uid: str = Depends(reader), x_talqin_device: str = Header(default=""),
+                 x_talqin_platform: str = Header(default="")):
+    """Whether this device holds the account's place of its kind (mine), another one does (other), or none."""
+    slot, device = slot_of(x_talqin_platform, x_talqin_device)
+    with pool.connection() as conn:
+        held = holder(conn, uid, slot)
+    return {"slot": slot, "mine": held == device, "other": held is not None and held != device}
+
+
+@router.post("/device")
+def take_device(uid: str = Depends(reader), x_talqin_device: str = Header(default=""),
+                x_talqin_platform: str = Header(default="")):
+    """This device takes the account's place of its kind: the one there before is signed out (the reader said so)."""
+    slot, device = slot_of(x_talqin_platform, x_talqin_device)
+    with pool.connection() as conn:
+        conn.execute("""insert into reader_devices (uid, slot, device) values (%s, %s, %s) on conflict (uid, slot)
+                        do update set device = excluded.device, since = now()""", (uid, slot, device))
+    return {"slot": slot, "mine": True, "other": False}
+
+
+@router.delete("/device")
+def leave_device(uid: str = Depends(reader), x_talqin_device: str = Header(default=""),
+                 x_talqin_platform: str = Header(default="")):
+    """This device leaves its place (signing out): the next device to sign in is not asked about it."""
+    slot, device = slot_of(x_talqin_platform, x_talqin_device)
+    with pool.connection() as conn:
+        conn.execute("delete from reader_devices where uid = %s and slot = %s and device = %s", (uid, slot, device))
+    return {"left": True}
 
 
 @router.get("")
