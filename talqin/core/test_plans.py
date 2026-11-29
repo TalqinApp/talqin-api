@@ -133,7 +133,7 @@ def test_my_plan(client, db):
     assert j["checking_now"] is False  # no line here
     assert client.get("/v1/plans").json()["plans"][0] == {
         "plan": "basic", "price": 350, "words_day": 100, "hours_week": None,
-        "features": ["wird", "memorization", "streaks", "statistics", "checking"]}
+        "features": ["wird", "memorization", "streaks", "statistics", "checking", "challenges"]}
 
 
 def test_what_free_cannot_sync_from_1_3_0(client, db):  # (the wird it can)
@@ -143,8 +143,12 @@ def test_what_free_cannot_sync_from_1_3_0(client, db):  # (the wird it can)
     assert client.post("/v1/me/sessions", headers=new, json={"sessions": []}).status_code == 403
     assert client.get("/v1/me/docs/bookmarks", headers=new).status_code == 200  # everyone
     assert client.get("/v1/me/docs/plans", headers=old).status_code == 200  # older apps: as before
+    assert client.get("/v1/me/docs/challenges", headers=new).status_code == 403  # the challenges: from Basic
     grant(db, "a", "basic", datetime.now(DZ) - timedelta(days=1), 30)
     assert client.get("/v1/me/docs/plans", headers=new).status_code == 200
+    assert client.get("/v1/me/docs/challenges", headers=new).status_code == 200
+    put = client.put("/v1/me/docs/challenges", headers=new, json={"version": 0, "data": {"updated": 1}})
+    assert put.json() == {"version": 1}
 
 
 def start(uid=None, phone="phone-1", device="a1" * 16):

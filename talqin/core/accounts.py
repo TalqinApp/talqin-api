@@ -49,12 +49,12 @@ from pydantic import BaseModel
 DATABASE = os.environ.get("TALQIN_DATABASE", "")
 PROJECT = os.environ.get("FIREBASE_PROJECT", "talqin-signin")
 GOOGLE_KEYS = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
-KINDS = {"plans", "wird", "bookmarks", "reader"}
+KINDS = {"plans", "wird", "bookmarks", "reader", "challenges"}
 MAX_SESSIONS = 1000  # in one request
 MAX_SESSION = 8192  # bytes of one recitation's JSON (the biggest kept: 648)
 MAX_KEPT = 200_000  # recitations kept for one reader
 MAX_DOC = 2_000_000  # bytes of a document's JSON
-MAX_DOCS = {"reader": 4096}  # ...smaller for these (a few choices)
+MAX_DOCS = {"reader": 4096, "challenges": 300_000}  # ...smaller for these (a few choices; the games' records)
 UID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")  # an account id (Firebase's: 28 letters and digits); it names folders
 DEVICE = re.compile(r"^[0-9a-f]{32}$")  # an install's random id (the app's Settings.deviceId: 16 bytes in hex)
 SLOTS = {"android": "phone", "ios": "phone", "web": "web"}  # one phone and one browser at a time for each account
@@ -259,7 +259,7 @@ def device_reader(uid: str = Depends(reader), x_talqin_device: str = Header(defa
 plan_has = None  # plans.py: f(uid, feature) -> bool
 # the documents a plan opens (bookmarks, reader: everyone); the wird's: every plan, Free too (apps before 1.3.3 ask
 # for "streaks" themselves, so a Free reader's wird stays locked there)
-LOCKED = {"plans": "memorization", "wird": "wird"}
+LOCKED = {"plans": "memorization", "wird": "wird", "challenges": "challenges"}
 
 
 def needs(feature, always=False):

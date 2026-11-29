@@ -37,10 +37,11 @@ ORDER = {"free": 0, "trial": 0, "basic": 1, "medium": 2, "pro": 3}
 FEATURES = {
     "free": ["wird"],  # the daily wird, for everyone
     "trial": ["wird", "checking"],
-    "basic": ["wird", "memorization", "streaks", "statistics", "checking"],
-    "medium": ["wird", "memorization", "streaks", "statistics", "checking", "voice_session"],
-    "pro": ["wird", "memorization", "streaks", "statistics", "checking", "voice_session", "voice_history",
-            "mistake_stats"],
+    # challenges: تحدّيات الحفظ, the memorization games (their records kept with the account: docs "challenges")
+    "basic": ["wird", "memorization", "streaks", "statistics", "checking", "challenges"],
+    "medium": ["wird", "memorization", "streaks", "statistics", "checking", "challenges", "voice_session"],
+    "pro": ["wird", "memorization", "streaks", "statistics", "checking", "challenges", "voice_session",
+            "voice_history", "mistake_stats"],
 }
 
 
