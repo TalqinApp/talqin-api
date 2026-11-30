@@ -192,6 +192,7 @@ class Tracker {
   double _heardS = 0;
   double _nextFind = 0;
   double _knownAt = 0; // when the place was last known (heard near the reciter, placed, or given)
+  double _since = 0; // sounds said before this second are not taken (said before the app sent the reciter on: seek)
   bool _offered = false; // another surah offered in this phrase already
   String _sent = ''; // the last place sent to the server
   late final Uint8List _basmala = _basmalaSounds(); // its sounds (the first basmala's)
@@ -218,7 +219,7 @@ class Tracker {
     _piece = [];
     _loud = _Loudness();
     _lastTokenT = double.negativeInfinity;
-    _heardS = _nextFind = _knownAt = 0;
+    _heardS = _nextFind = _knownAt = _since = 0;
     _offered = false;
     _sent = '';
     _guessedAt = double.negativeInfinity;
@@ -239,6 +240,15 @@ class Tracker {
     _knownAt = _heardS;
   }
 
+  /// The app sends the reciter to word [w] as they recite (a lesson's pass again from its first word, another surah
+  /// taken): what they said before it (the phrase being said, and its sounds the model writes only after now) is not
+  /// heard again as said from there.
+  void seek(int w) {
+    at(w);
+    _piece = [];
+    _since = _heardS;
+  }
+
   /// New audio, and the sounds the model wrote meanwhile; [heardS]: seconds of audio given to the model so far.
   /// A phrase ends at a pause: two sounds (or the last sound and what the model has surely written up to now) at
   /// least _pauseS apart with that much quiet between them (a long madd is loud, so it does not end a phrase).
@@ -247,6 +257,7 @@ class Tracker {
     _loud.feed(pcm);
     final out = <Message>[..._voiceBack()];
     for (final tok in tokens) {
+      if (tok.t < _since) continue; // said before the reciter was sent on (seek)
       final last = _piece.isEmpty ? null : _piece.last;
       if (last != null && _loud.pauseBetween(last.t, tok.t)) out.addAll(_finish(_piece.length));
       if (_piece.isEmpty) _pieceT0 = math.max(0.0, tok.t - 0.3);

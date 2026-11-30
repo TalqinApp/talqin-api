@@ -360,7 +360,7 @@ def test_a_place_that_is_not_a_number_is_no_place(monkeypatch):
     # {"type": "start", "word": "x"} raised inside the tracker with the recitation already begun
     places = []
     tracker = type("Tracker", (), {"start": lambda self, word, *a: places.append(word),
-                                   "at": lambda self, word: places.append(word)})()
+                                   "seek": lambda self, word: places.append(word)})()
     sent = []
     s = followed(monkeypatch, sent, tracker)
     for word in ("x", True, 1.5, [3], {"w": 1}, None, 7):

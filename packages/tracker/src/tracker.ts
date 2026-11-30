@@ -170,6 +170,7 @@ export class Tracker {
   private heardS = 0
   private nextFind = 0
   private knownAt = 0 // when the place was last known (heard near the reciter, placed, or given)
+  private since = 0 // sounds said before this second are not taken (said before the app sent the reciter on: seek)
   private offered = false // another surah offered in this phrase already
   private sent = '' // the last place sent to the server
   private basmala: Uint8Array // its sounds (the first basmala's)
@@ -198,7 +199,7 @@ export class Tracker {
     this.piece = []
     this.loud = new Loudness()
     this.lastTokenT = -Infinity
-    this.heardS = this.nextFind = this.knownAt = 0
+    this.heardS = this.nextFind = this.knownAt = this.since = 0
     this.offered = false
     this.sent = ''
     this.guessedAt = -Infinity
@@ -219,6 +220,15 @@ export class Tracker {
     this.knownAt = this.heardS
   }
 
+  /** The app sends the reciter to word w as they recite (a lesson's pass again from its first word, another surah
+   * taken): what they said before it (the phrase being said, and its sounds the model writes only after now) is not
+   * heard again as said from there. */
+  seek(w: number) {
+    this.at(w)
+    this.piece = []
+    this.since = this.heardS
+  }
+
   /** New audio, and the sounds the model wrote meanwhile; `heardS`: seconds of audio given to the model so far.
    * A phrase ends at a pause: two sounds (or the last sound and what the model has surely written up to now) at
    * least PAUSE_S apart with that much quiet between them (a long madd is loud, so it does not end a phrase). */
@@ -227,6 +237,7 @@ export class Tracker {
     this.loud.feed(pcm)
     const out: Out[] = this.voiceBack()
     for (const tok of tokens) {
+      if (tok.t < this.since) continue // said before the reciter was sent on (seek)
       const last = this.piece[this.piece.length - 1]
       if (last && this.loud.pauseBetween(last.t, tok.t)) out.push(...this.finish(this.piece.length))
       if (!this.piece.length) this.pieceT0 = Math.max(0, tok.t - 0.3)

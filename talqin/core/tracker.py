@@ -172,6 +172,7 @@ class Tracker:
         self.heard_s = 0.0
         self.next_find = 0.0
         self.known_at = 0.0  # when the place was last known (heard near the reciter, placed, or given)
+        self.since = 0.0  # sounds said before this second are not taken (said before the app sent the reciter on)
         self.offered = False  # another surah offered in this phrase already
         self.sent = ""  # the last place sent to the server
         b0 = next((w for w in range(sounds.n_words) if sounds.is_basmala[w]), None)
@@ -192,7 +193,7 @@ class Tracker:
         self.piece = []
         self.loud = Loudness()
         self.last_token_t = -INF
-        self.heard_s = self.next_find = self.known_at = 0.0
+        self.heard_s = self.next_find = self.known_at = self.since = 0.0
         self.offered = False
         self.sent = ""
         self.guessed_at = -INF
@@ -212,6 +213,14 @@ class Tracker:
         self.settled = w is not None
         self.known_at = self.heard_s
 
+    def seek(self, w):
+        """The app sends the reciter to word w as they recite (a lesson's pass again from its first word, another surah
+        taken): what they said before it (the phrase being said, and its sounds the model writes only after now) is not
+        heard again as said from there."""
+        self.at(w)
+        self.piece = []
+        self.since = self.heard_s
+
     def update(self, pcm, tokens, heard_s):
         """New audio, and the sounds the model wrote meanwhile; heard_s: seconds of audio given to the model so far.
         A phrase ends at a pause: two sounds (or the last sound and what the model has surely written up to now) at
@@ -220,6 +229,8 @@ class Tracker:
         self.loud.feed(pcm)
         out = self.voice_back()
         for tok in tokens:
+            if tok.t < self.since:
+                continue  # said before the reciter was sent on (seek)
             last = self.piece[-1] if self.piece else None
             if last is not None and self.loud.pause_between(last.t, tok.t):
                 out += self.finish(len(self.piece))

@@ -61,6 +61,9 @@ def main(bundle, trace):
             continue
         steps += 1
         k = step["k"]
+        if k == "seek":  # the reciter sent back (a lesson's pass again), as the app does
+            tracker.seek(step["word"])
+            continue
         tokens = [Token(chr(base + c), t) for c, t in step.get("tokens", [])]
         if k == "stop":
             out = tracker.stop()

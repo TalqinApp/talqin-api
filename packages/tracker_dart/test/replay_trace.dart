@@ -69,6 +69,16 @@ void main(List<String> args) {
     }
     steps++;
     final k = step['k'];
+    if (k == 'seek') {
+      // the reciter sent back (a lesson's pass again): the tracker, and the app's marker, as the app does
+      final w = step['word'] as int;
+      tracker.seek(w);
+      steady.reset();
+      marker = Marker(w - 1, null, before: true);
+      final shown = [marker.current, marker.next, marker.before];
+      if (!same(step['marker'], shown)) differ('the marker after the seek', step['marker'], shown);
+      continue;
+    }
     final List<Message> out;
     if (k == 'stop') {
       out = tracker.stop();

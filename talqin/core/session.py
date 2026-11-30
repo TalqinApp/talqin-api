@@ -115,7 +115,7 @@ class FollowSession:
             self.send({"type": "done"})
         elif t == "seek" and self.on:
             if word_of(data.get("word")) is not None:
-                self.tracker.at(data["word"])
+                self.tracker.seek(data["word"])
         elif t == "rest":  # the app's next recitation is the judge's (app.py): this one ends without a word
             self.off()
 

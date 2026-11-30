@@ -5,8 +5,10 @@
 // Run from packages/tracker/:  npm run test:trace -- <sherpa-onnx runtime dir> <model dir> <bundle dir> <trace.jsonl>
 //   (runtime and model as for test:live; bundle: sounds.json, words.json, recordings.json ([{name, first}]) and
 //   <name>.f32 for each). Each recording is followed four ways: alone with the place unknown, alone from its first
-//   word, as when reciting from memory (the server judging), and as a lesson of its first 60 words (only they are
-//   searched; the recording goes on past them). After each piece of audio the trace also keeps where
+//   word, as when reciting from memory (the server judging), as a lesson of its first 60 words (only they are
+//   searched; the recording goes on past them), and as a lesson's pass repeated: its first 20 words, the reciter sent
+//   back to the first one (seek) once the marker gets to the last, as the lesson's repeat step does (what they said
+//   before it is not heard again from there). After each piece of audio the trace also keeps where
 //   the page's marker is (steady.ts, fed the tracker's messages as the page feeds them) and the words said it shows.
 import { readFileSync, writeFileSync } from 'fs'
 import { createRequire } from 'module'
@@ -55,8 +57,9 @@ for (const r of recordings) {
   const audio = new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4)
   // ...and as a lesson: only its first 60 words searched (the recording goes on past them)
   const lesson: [number, number] = [r.first, r.first + 59]
+  const pass: [number, number] = [r.first, r.first + 19]
   const runs = [['auto', null, ALONE, null], ['given', r.first, ALONE, null], ['memorize', null, MEMORIZE, null],
-    ['lesson', r.first, ALONE, lesson]] as const
+    ['lesson', r.first, ALONE, lesson], ['again', r.first, ALONE, pass]] as const
   for (const [how, word, opts, within] of runs) {
     hearing.begin()
     tracker.start(word, opts, within)
@@ -75,6 +78,7 @@ for (const r of recordings) {
       return { marker: [marker.current, marker.next, marker.before], ...(said.length ? { said } : {}) }
     }
     let outs = 0
+    let sought = false // again: sent back once
     for (let k = 0; k < audio.length; k += 1600) {
       const pcm = audio.slice(k, k + 1600)
       const tokens = hearing.feed(pcm)
@@ -84,6 +88,14 @@ for (const r of recordings) {
       if (can && hearing.segmentTokens) hearing.restart()
       outs += out.length
       lines.push(JSON.stringify({ k, tokens: tokens.map((t) => [t.code, t.t]), heardS, out, can, ...show(out) }))
+      if (how === 'again' && !sought && marker.current !== null && marker.current >= pass[1]) {
+        // the pass done: back to its first word, as the app does (the page's marker too)
+        sought = true
+        tracker.seek(pass[0])
+        steady.reset()
+        marker = { current: pass[0] - 1, next: null, before: true }
+        lines.push(JSON.stringify({ k: 'seek', word: pass[0], out: [], marker: [marker.current, marker.next, marker.before] }))
+      }
     }
     const tokens = hearing.flush()
     const heardS = hearing.fedS + 0.5
