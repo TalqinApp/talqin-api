@@ -20,7 +20,7 @@ import jwt
 import numpy as np
 import pytest
 import soundfile
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from .. import config
@@ -98,7 +98,24 @@ def recitation():
 
 def meta(pieces, publish=False):
     return {"riwayah": "warsh", "mode": "follow", "app": "1.1.0", "tracking": "device", "at": "2026-11-07T09:00:00Z",
-            "device": PHONE, "publish": publish, "reader": {"sex": "M", "tajweed": "knows"}, "pieces": pieces}
+            "device": PHONE, "publish": publish, "reader": {"sex": "M", "tajweed": "knows"}, "pieces": pieces,
+            "screen": "lesson", "context": {"step": "recite"}}
+
+
+def test_where_it_was_recited_checked():
+    """The screen a short word, the context a few short values: anything else is refused (422)."""
+    piece = [{"t0": 0, "t1": 1, "w0": 1, "w1": 2}]
+    def ok(**extra):
+        try:
+            recordings.check_meta({"riwayah": "warsh", "pieces": piece, **extra}, 2)
+            return True
+        except HTTPException as e:
+            assert e.status_code == 422
+            return False
+    assert ok() and ok(screen="challenge", context={"game": "hidden", "level": "hard"}) and ok(screen="find")
+    assert not ok(screen="Lesson!") and not ok(screen="x" * 21) and not ok(screen=3)
+    assert not ok(context={"step": {"nested": 1}}) and not ok(context={"k": "v" * 41}) and not ok(context=["a"])
+    assert not ok(context={f"k{i}": i for i in range(9)})
 
 
 def send(client, rid, audio, pieces, headers, guest=None, publish=False):
@@ -139,6 +156,7 @@ def test_cut_at_the_pauses_with_each_words_time(client, recitation):
     rec = got[1]["data"]
     assert rec["uid"] == "reader-a" and rec["reader"] == {"sex": "M", "tajweed": "knows"} and rec["mode"] == "follow"
     assert (rec["guest"], rec["device"], rec["publish"]) == (False, PHONE, False)  # a reader's, from this install
+    assert (rec["screen"], rec["context"]) == ("lesson", {"step": "recite"})  # where it was recited
     assert len(rec["pieces"]) == 4
     end = 0
     for p, (at, seconds, words, starts) in zip(rec["pieces"], ayahs):

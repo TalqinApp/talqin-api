@@ -1,7 +1,7 @@
 """The readers' recitations, shared by their choice, for training Talqin's models (the dashboard's NewRecordings),
 and published in an open dataset when they agree to that too (publish). Signed-in readers and guests alike (a
 guest's are kept under the app's random id for the install, no account).
-The app asks once whether to share, keeps each recitation, and sends it on Wi-Fi: its audio (16 kHz mono 16-bit WAV,
+The app asks once whether to share, keeps each recitation, and sends it on any network: its audio (16 kHz mono 16-bit WAV,
 at most 12 minutes a part) and the phrases its tracker heard, cut at pauses as the training clips are. Here each
 phrase is cut at the pauses around it (the tracker's loudness rule), kept as FLAC, and given the time of each word
 (the streaming model's sounds lined up with the words' sounds, as word_times.py does for the reciters, without
@@ -19,6 +19,8 @@ the stray sound the model writes where its audio starts). The dashboard
   GET    /v1/staff/audio/{id}/{n}.flac   a piece's audio
 
 meta: {"riwayah", "mode", "app", "tracking", "at", "device" (the install's id), "publish" (true: agreed),
+       "screen" (where it was recited: quran, lesson, review, challenge, find, demo), "context" (a few short values
+       about it: a lesson's step, a challenge's game and level),
        "reader": {"sex", "age", "tajweed", "country"} (what the reader chose to give; country: an ISO code),
        "pieces": [{"t0", "t1" (seconds in the audio: its first and last sounds heard), "w0", "w1" (its words),
                    "special" (istiadha, basmala), "heard", "verdicts"}]}
@@ -63,6 +65,7 @@ from .tracker import FLOOR_GAP_DB, FRAME, KEEP_DB, LEVELS_S, LOUD_DB, PAUSE_S, R
 DIR = Path(os.environ.get("RECORDINGS_DIR", "/data/recordings"))
 STAFF_TOKEN = os.environ.get("TALQIN_STAFF_TOKEN", "")
 ID = re.compile(r"^[0-9a-f]{32}-[0-9]{1,3}$")  # the app's recitation id, and the part
+SCREEN = re.compile(r"^[a-z]{1,20}$")  # where a recitation was recited (the app's RecitedAt)
 MAX_SECONDS = 12 * 60
 MAX_BYTES = 44 + MAX_SECONDS * SR * 2 + 4096
 MAX_PIECES = 600
@@ -181,6 +184,13 @@ def check_meta(meta, seconds):
             bad("a piece's times are not in the audio")
         if any(p.get(k) is not None and (not isinstance(p[k], int) or p[k] < 0) for k in ("w0", "w1")):
             bad("a piece's words are not word numbers")
+    screen, context = meta.get("screen"), meta.get("context")
+    if screen is not None and not (isinstance(screen, str) and SCREEN.match(screen)):
+        bad("screen: a short word")
+    if context is not None and not (isinstance(context, dict) and len(context) <= 8 and all(
+            isinstance(k, str) and len(k) <= 20 and isinstance(v, (str, int, float, bool)) and len(str(v)) <= 40
+            for k, v in context.items())):
+        bad("context: a few short values")
 
 
 def _keep(rid, meta, audio, uid, device, check=None):
@@ -592,7 +602,8 @@ def work_one(cutters):
                 "uid": done[0], "guest": guest, "device": device, "publish": done[1], "created": created.isoformat(),
                 "seconds": round(seconds, 2), "pieces": pieces,
                 **{k: meta.get(k) for k in ("riwayah", "mode", "app", "tracking", "at", "reader")},
-                **{k: meta[k] for k in ("source", "old") if k in meta}})  # a report's phrase, an old recording
+                # a report's phrase, an old recording; where it was recited (the dashboard's screen and context)
+                **{k: meta[k] for k in ("source", "old", "screen", "context") if k in meta}})
     if done is None:  # deleted meanwhile: what was just written goes too
         remove(rid)
     else:
