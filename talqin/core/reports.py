@@ -7,8 +7,8 @@ recitation and word), or a saved mistake.
                                        reason, note, riwayah, session or mistake, audio_of) and audio (the phrase the
                                        word was said in, at most 25 s around it, WAV; details.clip and details.word_at:
                                        where it is in the recitation, and the word in it; details.words: every word
-                                       said in it, with its times in it; none for a saved mistake: its clip is here
-                                       already). audio_of: another report of this reader whose sound holds this word
+                                       said in it, with its times in it; none for a saved mistake: no audio is kept
+                                       with those). audio_of: another report of this reader whose sound holds this word
                                        too (the same phrase): its sound is kept once, for both (409 if it has none)
                                        -> {reported, id, audio}: audio, whether a sound is kept with it
   GET  /v1/staff/reports?status=new    the reports, newest first (the dashboard); shares: the reader shares their
@@ -151,9 +151,6 @@ def keep(uid, data, sound):
         if not name and sound:
             name = f"{rid}.wav"
             (f / name).write_bytes(sound)
-        elif not name and mistake and (mistakes.DIR / uid / f"{mistake}.flac").exists():
-            name = f"{rid}.flac"
-            shutil.copyfile(mistakes.DIR / uid / f"{mistake}.flac", f / name)
         if name:
             conn.execute("update reports set audio = %s where id = %s", (name, rid))
     return {"reported": True, "id": rid, "audio": name is not None}

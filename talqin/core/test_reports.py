@@ -94,8 +94,7 @@ def test_a_saved_mistake(client, tmp_path):
         mid = conn.execute("select id from mistakes where uid = 'p'").fetchone()[0]
     r = send(client, "p", audio=None, mistake=mid)
     assert r.status_code == 200
-    a = client.get(f"/v1/staff/reports/{r.json()['id']}/audio", headers=STAFF)
-    assert a.content[:4] == b"fLaC"  # its own copy of the clip
+    assert r.json()["audio"] is False  # saved mistakes keep no audio
     plan("q", "pro")
     assert send(client, "q", audio=None, mistake=mid).status_code == 404  # not theirs
 

@@ -18,7 +18,7 @@ Run:  uvicorn talqin.core.app:app   (deploy/README.md; the data from `python -m 
   .../v1/staff/...                        for the dashboard: what changed, the recordings' audio (recordings.py)
   PUT /v1/devices/{id}                    each device's following and speed, for statistics (devices.py)
   GET /v1/plans, /v1/me/plan              the plans, and the reader's: what is used and left (plans.py)
-  .../v1/me/mistakes...                   Pro's saved mistakes: clips, history, statistics (mistakes.py)
+  .../v1/me/mistakes...                   Pro's saved mistakes: as text, history, statistics (mistakes.py)
   .../v1/staff/readers...                 the staff's tools for the plans: give, end, quota, trial (staff.py)
   POST /v1/billing/checkout, /chargily    paying for a plan with Chargily (billing.py)
   POST /v1/me/reports                     a word the reader thinks was judged wrong, with its sound (reports.py)

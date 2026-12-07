@@ -47,7 +47,7 @@ services:
     environment:
       TALQIN_DATABASE: postgresql://talqin:${DB_PASSWORD:?set DB_PASSWORD in deploy/.env}@db/talqin
       RECORDINGS_DIR: /data/recordings
-      MISTAKES_DIR: /data/mistakes  # it lets go of the old ones each hour (mistakes.py)
+      MISTAKES_DIR: /data/mistakes  # the reports' sounds; the saved mistakes are let go each hour (mistakes.py)
     volumes:
       - recordings:/data/recordings
       - mistakes:/data/mistakes
@@ -110,4 +110,4 @@ volumes:
   caddy_config:
   db_data:  # the readers' progress: deploy/backup.sh copies it each night
   recordings:  # the shared recordings (the dashboard keeps a copy on the second storage)
-  mistakes:  # Pro's saved mistakes: a short clip per mistaken word, 90 days at most (mistakes.py)
+  mistakes:  # the reports' sounds (reports.py; Pro's saved mistakes are kept as text, in the database)

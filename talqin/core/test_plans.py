@@ -127,7 +127,7 @@ def test_my_plan(client, db):
     grant(db, "a", "pro", datetime.now(DZ) - timedelta(days=1), 30)
     plans.spend("a", 10, 1800)
     j = client.get("/v1/me/plan", headers=as_("a")).json()
-    assert j["plan"] == "pro" and "voice_history" in j["features"]
+    assert j["plan"] == "pro" and "mistake_stats" in j["features"] and "voice_history" not in j["features"]
     assert j["limits"] == {"words_day": None, "hours_week": 12.0} and j["left"]["hours"] == 11.5
     assert j["used"] == {"words_today": 10, "hours_week": 0.5}
     assert j["checking_now"] is False  # no line here

@@ -40,8 +40,9 @@ FEATURES = {
     # challenges: تحدّيات الحفظ, the memorization games (their records kept with the account: docs "challenges")
     "basic": ["wird", "memorization", "streaks", "statistics", "checking", "challenges"],
     "medium": ["wird", "memorization", "streaks", "statistics", "checking", "challenges", "voice_session"],
+    # mistake_stats: the marked words kept as text (no audio: mistakes.py) and counted
     "pro": ["wird", "memorization", "streaks", "statistics", "checking", "challenges", "voice_session",
-            "voice_history", "mistake_stats"],
+            "mistake_stats"],
 }
 
 

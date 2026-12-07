@@ -626,7 +626,7 @@ def work():
                 with accounts.pool.connection() as conn:
                     n = mistakes.trim(conn)
                 if n:
-                    print(f"mistakes: {n} clips older than {mistakes.DAYS} days let go", flush=True)
+                    print(f"mistakes: {n} older than {mistakes.DAYS} days let go", flush=True)
             except Exception as ex:
                 print(f"mistakes: not trimmed ({ex!r})", flush=True)
         if not work_one(cutters):

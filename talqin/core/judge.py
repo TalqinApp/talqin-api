@@ -98,7 +98,7 @@ class Who:
     """A reader allowed to check: their id, plan, rank in the line (by the plan; the launch's free Pro: 1), and what is
     left of their plan (None: no limit);
     spent(words, seconds) is told what this recitation used (plans.py keeps it); features: the plan's (with
-    voice_history, the marked words' clips are kept: mistakes.py)."""
+    mistake_stats, the marked words are kept, as text: mistakes.py)."""
 
     def __init__(self, who, plan, left_words=None, left_s=None, resets=None, spent=None, features=(), rank=None):
         self.who, self.plan, self.rank = who, plan, RANK.get(plan, 2) if rank is None else rank
@@ -211,10 +211,7 @@ class Relay:
         self.judge = None
         self.sent_s, self.words, self.waited, self.result = 0.0, 0, 0.0, "left"
         self.kept_words, self.kept_sent_s, self.kept_at = 0, 0.0, time.monotonic()  # what was kept for the plan
-        self.clips = None
-        if "voice_history" in who.features:  # Pro: the marked words' clips are kept
-            from .mistakes import Clips
-            self.clips = Clips(who.who, self.rid, self.int16)
+        self.marks = "mistake_stats" in who.features  # Pro: the marked words are kept (as text, no audio)
         self.on = True
         self.task = asyncio.ensure_future(self.run())
         return "relayed"
@@ -248,8 +245,6 @@ class Relay:
         except websockets.ConnectionClosed:
             return  # run() sees it too, and ends the recitation
         self.sent_s += s
-        if s and self.clips is not None:
-            self.clips.add(data)
         if s and self.who.left_s is not None and self.sent_s >= self.who.left_s:
             await self.over("limit")
 
@@ -299,8 +294,6 @@ class Relay:
                     await judge.send(x)
                     if isinstance(x, bytes):
                         self.sent_s += seconds(x, self.int16)
-                        if self.clips is not None:
-                            self.clips.add(x)
                 self.judge = judge
             except (OSError, asyncio.TimeoutError, websockets.WebSocketException):
                 await self.over("down")
@@ -320,8 +313,8 @@ class Relay:
                 await self.say_text(text)
                 if kind == "piece":
                     self.words += len(m.get("words") or [])
-                    if self.clips is not None:
-                        await self.keep_clips(m)
+                    if self.marks:
+                        await self.keep_marks(m)
                     if self.who.left_words is not None and self.words >= self.who.left_words:
                         await self.over("limit")
                         return
@@ -378,14 +371,14 @@ class Relay:
         log(who=self.who.who, plan=self.who.plan, result=self.result, waited=round(self.waited, 1),
             seconds=round(self.sent_s, 1), words=self.words)
 
-    async def keep_clips(self, piece):
+    async def keep_marks(self, piece):
         try:
-            items = self.clips.marked(piece)
+            from . import mistakes
+            items = mistakes.marked(piece)
             if items:
-                from .mistakes import save
-                await asyncio.to_thread(save, self.who.who, self.rid, items)
+                await asyncio.to_thread(mistakes.save, self.who.who, self.rid, items)
         except Exception as ex:
-            log(error=f"clips: {ex!r}"[:200])
+            log(error=f"mistakes: {ex!r}"[:200])
 
     async def end(self):
         """The app started another recitation, or went away: this one ends (the judge and the place let go)."""

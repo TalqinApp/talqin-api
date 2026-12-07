@@ -280,9 +280,7 @@ def test_pros_mistakes_are_kept(setup, monkeypatch):
             ws.send_text(json.dumps({"type": "stop"}))
             until(ws, "done")
     assert [(k[0], k[1], k[2], k[3]) for k in kept] == [("test:t1", "warsh", 6, "letter")] * 2  # Pro only
-    first = kept[0][6]
-    assert first[0] == int((0.4 - mistakes.PAD_S) * 16000)  # the word's audio, from where the judge heard it
-    assert kept[1][6][0] == int((1.4 - mistakes.PAD_S) * 16000)
+    assert all(len(k) == 7 for k in kept)  # as text: word, verdict, expected, heard, kind (no audio)
 
 
 def test_what_was_used_is_kept_when_the_app_goes_at_once(setup, monkeypatch):

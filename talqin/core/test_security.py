@@ -126,12 +126,12 @@ def test_every_readers_route_needs_a_sign_in(api):
         assert api.request(method, path).status_code == 401, (method, path)
 
 
-def test_another_readers_clips_are_not_theirs(api):
+def test_another_readers_mistakes_are_not_theirs(api):
     give("b", "pro")
     mistakes.save("a", "warsh", [item(10)])
     with accounts.pool.connection() as conn:
         mid = conn.execute("select id from mistakes where uid = 'a'").fetchone()[0]
-    assert api.get(f"/v1/me/mistakes/{mid}.flac", headers=as_("b")).status_code == 404
+    assert mid not in [m["id"] for m in api.get("/v1/me/mistakes", headers=as_("b")).json()["mistakes"]]
     r = api.post("/v1/me/reports", headers=as_("b"),
                  data={"data": json.dumps({"word": 10, "reason": "other", "mistake": mid})})
     assert r.status_code == 404
