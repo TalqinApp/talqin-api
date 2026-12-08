@@ -7,11 +7,12 @@ WORKDIR /app
 COPY requirements-core.txt deploy/core-constraints.txt ./
 RUN pip install --no-cache-dir -r requirements-core.txt -c core-constraints.txt
 
-# The streaming model, the same files as the apps download (Talqin's R2 bucket, model/v1.1), checked
-ADD --checksum=sha256:98e32d735661baee2486fd90e36726e07e2a9e5a854c5c096feab7d5632db499 \
-    https://quran-images.talqin.app/model/v1.1/model.int8.onnx /app/models/talqin_stream_v1_1/
+# The streaming model, the same files as the apps download (Talqin's R2 bucket, model/v1.1-opt: v1.1 optimized ahead
+# by onnxruntime, talqin-mobile's tool/optimize_model.py: loads in half the time, hears the same), checked
+ADD --checksum=sha256:9b4b87702c76efaeecd63415a567a95048bc276c4c413785370c36639f4d6f4c \
+    https://quran-images.talqin.app/model/v1.1-opt/model.int8.onnx /app/models/talqin_stream_v1_1/
 ADD --checksum=sha256:b8944ba102447d7feba5400ba59983ecddb329b239106e5900535be940050808 \
-    https://quran-images.talqin.app/model/v1.1/tokens.txt /app/models/talqin_stream_v1_1/
+    https://quran-images.talqin.app/model/v1.1-opt/tokens.txt /app/models/talqin_stream_v1_1/
 
 COPY talqin talqin
 COPY data data
