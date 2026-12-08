@@ -11,6 +11,11 @@ see it all. Every action is logged (who, when, what), and shown with the reader'
   DELETE /v1/staff/readers/{uid}/quota
   POST   /v1/staff/readers/{uid}/trial/reset     the trial again (from the next checking recitation)
   GET    /v1/staff/plans                         the readers with a plan running now
+  GET    /v1/staff/launch                        the launch: open or ended (when, by whom), its gifts, the text the
+                                                 apps show once it is over
+  PUT    /v1/staff/launch                        {open?, title_ar?, title_en?, message_ar?, message_en?}: open false
+                                                 ends it (no new gifts, every gift ended now); true opens it again (the
+                                                 gifts it ended come back); a text "" is the default one
 
 Each request may say who does it: X-Staff-User (the dashboard's login).
 
@@ -21,6 +26,7 @@ On the server:  python -m talqin.core.staff show <email or uid>
                 python -m talqin.core.staff unlimited <email or uid> [days]
                 python -m talqin.core.staff trial <email or uid>
                 python -m talqin.core.staff plans
+                python -m talqin.core.staff launch [on|off]
 """
 import json
 import sys
@@ -30,8 +36,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from . import accounts
-from .plans import DZ, ORDER, PAID, iso, now, plan_of
+from . import accounts, plans
+from .plans import DZ, LAUNCH_END_TEXT, ORDER, PAID, iso, launch_json, launch_state, now, plan_of
 from .recordings import staff
 
 router = APIRouter(prefix="/v1/staff", dependencies=[Depends(staff)])
@@ -52,6 +58,14 @@ class Grant(BaseModel):
     ends: datetime | None = None
     starts: datetime | None = None
     note: str = ""
+
+
+class Launch(BaseModel):
+    open: bool | None = None
+    title_ar: str | None = None
+    title_en: str | None = None
+    message_ar: str | None = None
+    message_en: str | None = None
 
 
 class Quota(BaseModel):
@@ -223,6 +237,68 @@ def running_plans():
     return {"readers": sorted(out, key=lambda r: (r["plan"], r["email"] or ""))}
 
 
+def launch_details(conn):
+    """The launch for the staff: as the apps hear it, as set (by whom, when), its gifts (running now; of those, the
+    readers who keep another plan when it ends; ended with it), the texts (and the defaults), the log."""
+    s = launch_state(conn)
+    running, keep, ended_with = conn.execute("""
+        with gifts as (select distinct uid from plan_grants where source = 'launch' and ended is null and starts <= now()
+                       and now() < %s)
+        select (select count(*) from gifts),
+               (select count(*) from gifts g where exists (select 1 from plan_grants o where o.uid = g.uid
+                  and o.source <> 'launch' and o.plan = any(%s) and o.starts <= now() and now() < least(o.ended, o.ends))),
+               (select count(distinct uid) from plan_grants where source = 'launch' and ended = %s)""",
+                                             (plans.LAUNCH_UNTIL, list(PAID), s["ended"])).fetchone()
+    logged = conn.execute("""select at, by_staff, action, details from staff_log where uid is null and action like 'launch%'
+                             order by id desc limit 20""").fetchall()
+    return {
+        **launch_json(conn),
+        "set": {"open": s["open"], "ended": iso(s["ended"]), "by": s["by"], "updated": iso(s["updated"])},
+        "env_open": plans.LAUNCH_OPEN,
+        "gifts": {"running": running, "keep_other_plan": keep, "ended_with_it": ended_with},
+        "texts": {k: s[k] for k in LAUNCH_END_TEXT},
+        "defaults": LAUNCH_END_TEXT,
+        "log": [{"at": iso(a), "by": b, "action": act, "details": d} for a, b, act, d in logged],
+    }
+
+
+def set_launch(conn, b: Launch, who):
+    """Its texts, then open or ended (all in the one transaction: the gifts ended at the very time it ended)."""
+    conn.execute("select pg_advisory_xact_lock(hashtext('launch'))")  # the readers asking for it wait (plans.py)
+    conn.execute("insert into launch (id) values (1) on conflict (id) do nothing")
+    texts = {k: v.strip() for k in LAUNCH_END_TEXT if (v := getattr(b, k)) is not None}
+    for k, v in texts.items():
+        if len(v) > 2000:
+            raise HTTPException(422, f"{k}: at most 2000 letters")
+        conn.execute(f"update launch set {k} = %s where id = 1", (v,))  # k: one of LAUNCH_END_TEXT's keys
+    if texts:
+        conn.execute("update launch set by_staff = %s, updated = now() where id = 1", (who,))
+        log(conn, who, None, "launch_text", texts)
+    was = launch_state(conn)
+    if b.open is False and was["open"]:
+        conn.execute("update launch set open = false, ended = now(), by_staff = %s, updated = now() where id = 1", (who,))
+        n = conn.execute("update plan_grants set ended = now() where source = 'launch' and ended is null").rowcount
+        log(conn, who, None, "launch_end", {"gifts_ended": n})
+    elif b.open is True and not was["open"]:
+        n = conn.execute("""update plan_grants set ended = null where source = 'launch'
+                            and ended = (select ended from launch where id = 1)""").rowcount
+        conn.execute("update launch set open = true, ended = null, by_staff = %s, updated = now() where id = 1", (who,))
+        log(conn, who, None, "launch_open", {"gifts_back": n})
+
+
+@router.get("/launch")
+def launch_get():
+    with accounts.pool.connection() as conn:
+        return launch_details(conn)
+
+
+@router.put("/launch")
+def launch_put(b: Launch, who: str = Depends(by)):
+    with accounts.pool.connection() as conn:
+        set_launch(conn, b, who)
+        return launch_details(conn)
+
+
 # --- on the server (python -m talqin.core.staff ...) ----------------------------------------------------------------
 
 def _cli(args):
@@ -253,6 +329,15 @@ def _cli(args):
         elif cmd == "trial" and len(args) == 2:
             reset_trial(conn, find(conn, args[1]), who)
             print("the trial again, from the next checking recitation")
+        elif cmd == "launch" and len(args) in (1, 2):
+            if len(args) == 2:
+                if args[1] not in ("on", "off"):
+                    sys.exit("launch on or launch off")
+                set_launch(conn, Launch(open=args[1] == "on"), who)
+            d = launch_details(conn)
+            print(f"the launch ({d['plan']} free until {d['until']}): {'open' if d['open'] else 'not open'}"
+                  f"{', ended ' + d['ended'] if d['ended'] else ''}; gifts running {d['gifts']['running']} "
+                  f"(another plan kept by {d['gifts']['keep_other_plan']}), ended with it {d['gifts']['ended_with_it']}")
         elif cmd == "plans":
             for r in running_plans()["readers"]:
                 print(f"{r['plan']:7} until {r['ends']}  {r['email'] or ''}  {r['uid']}")

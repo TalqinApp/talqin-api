@@ -27,8 +27,10 @@ def db(monkeypatch):
     monkeypatch.setattr(plans, "trial_on", lambda: True)  # payments open: the trial as it is then
     accounts.open_db()
     with accounts.pool.connection() as conn:
-        conn.execute("truncate readers, readers_gone, plan_grants, trials, usage, quota, staff_log cascade")
+        conn.execute("truncate readers, readers_gone, plan_grants, trials, usage, quota, staff_log, launch cascade")
     yield accounts.pool
+    with accounts.pool.connection() as conn:
+        conn.execute("truncate launch")  # open again for the other tests
     accounts.close_db()
 
 
@@ -221,3 +223,66 @@ def test_the_launchs_free_pro_for_who_asks(client, db, monkeypatch):
     monkeypatch.setattr(plans, "LAUNCH_UNTIL", plans.now() - timedelta(seconds=1))
     assert client.post("/v1/me/launch", headers=as_("b")).status_code == 410
     assert plan(db, "a", plans.now()).source == "staff"  # the launch over: theirs too (the staff's Pro is left)
+
+
+def test_the_staff_end_the_launch_and_its_readers_are_told(client, db, monkeypatch):
+    from . import staff
+    monkeypatch.setattr(plans, "LAUNCH_UNTIL", plans.now() + timedelta(days=40))
+    for uid in ("a", "b", "d"):
+        assert client.post("/v1/me/launch", headers=as_(uid)).status_code == 200
+    grant(db, "b", "basic", plans.now() - timedelta(days=1), 30)  # b has Basic from the staff too
+    with db.connection() as conn:  # d's gift was ended by the staff before, alone
+        conn.execute("update plan_grants set ended = now() - interval '1 hour' where uid = 'd'")
+    got = client.get("/v1/plans").json()["launch"]
+    assert (got["open"], got["ended"], "notice" in got) == (True, None, False)
+
+    with db.connection() as conn:
+        staff.set_launch(conn, staff.Launch(open=False), "salim")
+    with db.connection() as conn:  # every gift ended at the very time it did
+        ended = conn.execute("select ended from launch").fetchone()[0]
+        assert conn.execute("select uid from plan_grants where source = 'launch' and ended = %s order by uid",
+                            (ended,)).fetchall() == [("a",), ("b",)]
+    me = client.get("/v1/me/plan", headers=as_("a")).json()
+    assert (me["plan"], me["source"], me["features"]) == ("free", None, ["wird"])
+    assert me["launch"]["open"] is False and me["launch"]["given"] is True and me["launch"]["ended"] == plans.iso(ended)
+    assert me["launch"]["notice"] == {
+        "title": {"ar": plans.LAUNCH_END_TEXT["title_ar"], "en": plans.LAUNCH_END_TEXT["title_en"]},
+        "message": {"ar": plans.LAUNCH_END_TEXT["message_ar"], "en": plans.LAUNCH_END_TEXT["message_en"]}}
+    b = client.get("/v1/me/plan", headers=as_("b")).json()
+    assert (b["plan"], b["source"], b["launch"]["given"]) == ("basic", "staff", True)  # their other plan stays
+    assert client.get("/v1/me/plan", headers=as_("c")).json()["launch"]["given"] is False  # never had it: not told
+    assert client.post("/v1/me/launch", headers=as_("c")).status_code == 410  # none given any more
+    assert client.get("/v1/plans").json()["launch"]["open"] is False
+    assert plans.who_checks(start("a")).plan == "trial"  # Free now: the trial (payments open in these tests), not Pro
+
+    # ended again, or its text changed: the same end (the apps tell it once)
+    with db.connection() as conn:
+        staff.set_launch(conn, staff.Launch(open=False, title_ar="  عنوان  ", message_en="Bye"), "salim")
+    me = client.get("/v1/me/plan", headers=as_("a")).json()["launch"]
+    assert me["ended"] == plans.iso(ended)
+    assert me["notice"]["title"] == {"ar": "عنوان", "en": plans.LAUNCH_END_TEXT["title_en"]}
+    assert me["notice"]["message"]["en"] == "Bye"
+    with db.connection() as conn:
+        staff.set_launch(conn, staff.Launch(title_ar=""), "salim")  # empty: the default again
+    assert client.get("/v1/plans").json()["launch"]["notice"]["title"]["ar"] == plans.LAUNCH_END_TEXT["title_ar"]
+
+    # open again: the gifts it ended come back (not d's, ended before), and nothing is told
+    with db.connection() as conn:
+        staff.set_launch(conn, staff.Launch(open=True), "salim")
+    me = client.get("/v1/me/plan", headers=as_("a")).json()
+    assert (me["plan"], me["source"], me["launch"]["open"], me["launch"]["ended"]) == ("pro", "launch", True, None)
+    assert "notice" not in me["launch"]
+    assert client.get("/v1/me/plan", headers=as_("d")).json()["plan"] == "free"
+    assert client.post("/v1/me/launch", headers=as_("c")).status_code == 200
+    with db.connection() as conn:
+        assert [r[0] for r in conn.execute("select action from staff_log order by id")] == [
+            "launch_end", "launch_text", "launch_text", "launch_open"]
+
+    # over by its date: told so too (its date the end); ended by the staff after it: still its date
+    monkeypatch.setattr(plans, "LAUNCH_UNTIL", plans.now() - timedelta(seconds=1))
+    got = client.get("/v1/me/plan", headers=as_("a")).json()
+    assert (got["plan"], got["launch"]["open"], got["launch"]["ended"]) == ("trial", False, plans.iso(plans.LAUNCH_UNTIL))
+    assert got["launch"]["notice"]["title"]["en"] == plans.LAUNCH_END_TEXT["title_en"]
+    with db.connection() as conn:
+        staff.set_launch(conn, staff.Launch(open=False), "salim")
+    assert client.get("/v1/plans").json()["launch"]["ended"] == plans.iso(plans.LAUNCH_UNTIL)

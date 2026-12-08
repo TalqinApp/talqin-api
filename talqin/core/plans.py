@@ -7,14 +7,16 @@ and its saved mistakes). Prices and amounts are settings. A reader's plan at any
 
 The launch: until LAUNCH_UNTIL, Pro is free for the readers who ask for it on talqin.app (once per account, until
 then: each one's end follows the setting, so moving it moves theirs; the apps and the site show no date). They wait in the line after those given a plan by the staff (and, from 2027, those who paid). Payments start on
-PAYMENTS_FROM.
+PAYMENTS_FROM. The staff can end it sooner (the dashboard: staff.py PUT /v1/staff/launch): no new ones, and every gift
+ends at once (those readers back on Free, or on another plan they have); open again, the gifts it ended come back. Once
+it is over (ended so, or its date passed), the apps tell the readers who had the gift, once: the staff's text.
 
 Words are those given a verdict; hours, the audio sent to a judge. Days and weeks are Algeria's (UTC+1, no summer
 time): a day from midnight, a week from Sunday.
 
   GET  /v1/plans       the plans: what each opens, how much, the prices; the launch; when payments start
   GET  /v1/me/plan     the reader's plan: its end, where it comes from, the trial, what is used and left, when it comes
-                       back, features; the launch (open, given to them)
+                       back, features; the launch (open, given to them; once over: when, and what to tell them)
   POST /v1/me/launch   the launch's free Pro for this reader (talqin.app/free); their plan as GET /v1/me/plan says it
 
 Settings: PLAN_PRICES (basic:350,medium:750,pro:900), WORDS_DAY (trial:100,basic:100), HOURS_WEEK (medium:5,pro:12),
@@ -72,9 +74,32 @@ def trial_on():
     return open_now()
 
 
-def launch_on(at=None):
+# What the apps tell the readers who had the launch's gift once it is over (the staff can change it: an empty one is
+# this one)
+LAUNCH_END_TEXT = {
+    "title_ar": "انتهت فترة الإطلاق",
+    "title_en": "The launch period has ended",
+    "message_ar": "شكرًا لمرافقتكم تلقين في فترة إطلاقه. انتهت هدية الإطلاق وعاد حسابكم إلى الخطة المجانية، "
+                  "والخطط متاحة الآن على www.talqin.app",
+    "message_en": "Thank you for being with Talqin during its launch. The launch gift has ended and your account is back "
+                  "on the free plan. Plans are now available at www.talqin.app",
+}
+
+
+def launch_state(conn):
+    """The launch as the staff set it: open (given to those who ask), when they ended it, and the text told then."""
+    row = None if conn is None else conn.execute(
+        "select open, ended, title_ar, title_en, message_ar, message_en, by_staff, updated from launch where id = 1"
+    ).fetchone()
+    if row is None:
+        return {"open": True, "ended": None, **LAUNCH_END_TEXT, "by": None, "updated": None}
+    texts = {k: v or LAUNCH_END_TEXT[k] for k, v in zip(LAUNCH_END_TEXT, row[2:6])}
+    return {"open": row[0], "ended": row[1], **texts, "by": row[6], "updated": row[7]}
+
+
+def launch_on(conn, at=None):
     """Is the launch's free plan given now to those who ask?"""
-    return LAUNCH_OPEN and (at or now()) < LAUNCH_UNTIL
+    return LAUNCH_OPEN and (at or now()) < LAUNCH_UNTIL and launch_state(conn)["open"]
 
 SCHEMA = """
 create table if not exists plan_grants (
@@ -112,6 +137,16 @@ create table if not exists quota (
   note text,
   by_staff text,
   updated timestamptz not null default now());
+create table if not exists launch (
+  id integer primary key default 1 check (id = 1),
+  open boolean not null default true,
+  ended timestamptz,
+  title_ar text not null default '',
+  title_en text not null default '',
+  message_ar text not null default '',
+  message_en text not null default '',
+  by_staff text,
+  updated timestamptz not null default now());
 create table if not exists staff_log (
   id bigserial primary key,
   at timestamptz not null default now(),
@@ -124,6 +159,7 @@ accounts.more_schema.append(SCHEMA)
 # plan_grants: paid (source chargily, ref = its checkout id) or given (source staff); ended: stopped early
 # trials: one per account; phone: the phone's id (hashed by the app), so another account there gets none
 # usage: per Algeria day; quota: what the staff added; staff_log: every staff action
+# launch: one row once the staff touched it (none: open); ended: when they ended it (its gifts' ended, the same time)
 
 
 def now():
@@ -301,8 +337,24 @@ accounts.on_forget.append(forget)
 router = APIRouter()
 
 
-def launch_json():
-    return {"plan": LAUNCH_PLAN, "until": iso(LAUNCH_UNTIL), "open": launch_on()}
+def launch_json(conn):
+    """The launch as the apps hear it: its plan and date, open (given to those who ask); once over (the staff ended it,
+    or its date passed), when (the same each time: the apps tell it once) and what to tell those who had its gift."""
+    s, t = launch_state(conn), now()
+    ended = min(s["ended"], LAUNCH_UNTIL) if not s["open"] and s["ended"] else LAUNCH_UNTIL if t >= LAUNCH_UNTIL else None
+    out = {"plan": LAUNCH_PLAN, "until": iso(LAUNCH_UNTIL), "open": LAUNCH_OPEN and s["open"] and t < LAUNCH_UNTIL,
+           "ended": iso(ended)}
+    if ended:
+        out["notice"] = {"title": {"ar": s["title_ar"], "en": s["title_en"]},
+                         "message": {"ar": s["message_ar"], "en": s["message_en"]}}
+    return out
+
+
+def launch_now():
+    if accounts.pool is None:
+        return launch_json(None)
+    with accounts.pool.connection() as conn:
+        return launch_json(conn)
 
 
 @router.get("/v1/plans")
@@ -313,7 +365,7 @@ def plans_list():
             # no trial now (payments not open): days 0, the apps say nothing of it
             "trial": {"days": TRIAL_DAYS if trial_on() else 0, "words_day": WORDS_DAY.get("trial"),
                       "features": FEATURES["trial"]},
-            "launch": launch_json(),
+            "launch": launch_now(),
             "payments": {"open": open_now(), "from": PAYMENTS_FROM},
             "currency": "DZD"}
 
@@ -322,7 +374,7 @@ def reader_plan(conn, uid):
     """GET /v1/me/plan's answer."""
     p = plan_of(conn, uid).json()
     given = conn.execute("select 1 from plan_grants where uid = %s and source = 'launch' limit 1", (uid,)).fetchone()
-    p["launch"] = {**launch_json(), "given": given is not None}
+    p["launch"] = {**launch_json(conn), "given": given is not None}
     return p
 
 
@@ -337,9 +389,11 @@ def my_plan(uid: str = Depends(accounts.reader)):
 @router.post("/v1/me/launch")
 def ask_launch(uid: str = Depends(accounts.reader)):
     """The launch's free plan for this reader (asked on talqin.app): once per account, until LAUNCH_UNTIL."""
-    if not launch_on():
-        raise HTTPException(410, "the launch offer is over")
     with accounts.pool.connection() as conn:
+        # not while the staff end it (staff.py: the gifts ended then are all of them)
+        conn.execute("select pg_advisory_xact_lock_shared(hashtext('launch'))")
+        if not launch_on(conn):
+            raise HTTPException(410, "the launch offer is over")
         conn.execute("select pg_advisory_xact_lock(hashtext(%s))", (f"launch:{uid}",))  # one at a time per reader
         if not conn.execute("select 1 from plan_grants where uid = %s and source = 'launch'", (uid,)).fetchone():
             conn.execute("""insert into plan_grants (uid, plan, starts, ends, source, note)

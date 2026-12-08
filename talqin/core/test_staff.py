@@ -3,6 +3,8 @@ end it (a paid one only when said), extra quota, the trial again, the readers wi
 
 Run:  TALQIN_TEST_DATABASE=postgresql://talqin:test@127.0.0.1:55432/talqin python -m pytest talqin/core/test_staff.py
 """
+from datetime import timedelta
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -23,12 +25,14 @@ def client(monkeypatch):
     monkeypatch.setattr(recordings, "STAFF_TOKEN", "staff-key")
     accounts.open_db()
     with accounts.pool.connection() as conn:
-        conn.execute("truncate readers, readers_gone, plan_grants, trials, usage, quota, staff_log cascade")
+        conn.execute("truncate readers, readers_gone, plan_grants, trials, usage, quota, staff_log, launch cascade")
         conn.execute("insert into readers (uid, email, name) values ('a', 'amina@example.com', 'Amina'), "
                      "('b', 'bilal@example.com', 'Bilal')")
     app = FastAPI()
     app.include_router(staff.router)
     yield TestClient(app)
+    with accounts.pool.connection() as conn:
+        conn.execute("truncate launch")  # open again for the other tests
     accounts.close_db()
 
 
@@ -99,3 +103,39 @@ def test_an_email_of_two_accounts_finds_the_one_seen_last(client):
                         ('new', 'Twice@example.com', now())""")
         assert staff.find(conn, "twice@example.com") == "new"
         assert staff.find(conn, "old") == "old"  # by its uid, still
+
+
+def test_the_launch_ended_and_opened_again(client, monkeypatch):
+    monkeypatch.setattr(plans, "LAUNCH_UNTIL", plans.now() + timedelta(days=40))
+    with accounts.pool.connection() as conn:
+        conn.execute("""insert into plan_grants (uid, plan, starts, ends, source) values
+                        ('a', 'pro', now(), now() + interval '40 days', 'launch'),
+                        ('b', 'pro', now(), now() + interval '40 days', 'launch'),
+                        ('b', 'medium', now(), now() + interval '10 days', 'staff')""")
+    assert client.get("/v1/staff/launch").status_code == 401
+    d = client.get("/v1/staff/launch", headers=STAFF).json()
+    assert (d["open"], d["ended"], d["set"]["open"], d["env_open"]) == (True, None, True, True)
+    assert d["gifts"] == {"running": 2, "keep_other_plan": 1, "ended_with_it": 0}
+    assert d["texts"] == d["defaults"] == plans.LAUNCH_END_TEXT
+    d = client.put("/v1/staff/launch", headers=STAFF, json={"message_ar": "انتهت"}).json()
+    assert d["open"] and d["texts"]["message_ar"] == "انتهت" and d["log"][0]["action"] == "launch_text"
+    assert client.put("/v1/staff/launch", headers=STAFF, json={"title_en": "x" * 2001}).status_code == 422
+    d = client.put("/v1/staff/launch", headers=STAFF, json={"open": False}).json()
+    assert (d["open"], d["set"]["by"]) == (False, "salim") and d["ended"] == d["set"]["ended"]
+    assert d["gifts"] == {"running": 0, "keep_other_plan": 0, "ended_with_it": 2}
+    assert (d["log"][0]["action"], d["log"][0]["details"], d["log"][0]["by"]) == ("launch_end", {"gifts_ended": 2}, "salim")
+    assert d["notice"]["message"]["ar"] == "انتهت"
+    assert client.get("/v1/staff/readers/a/plan", headers=STAFF).json()["plan"]["plan"] == "free"
+    assert client.get("/v1/staff/readers/b/plan", headers=STAFF).json()["plan"]["plan"] == "medium"
+    d = client.put("/v1/staff/launch", headers=STAFF, json={"open": True}).json()
+    assert (d["open"], d["ended"]) == (True, None)
+    assert d["gifts"] == {"running": 2, "keep_other_plan": 1, "ended_with_it": 0}
+    assert d["log"][0]["details"] == {"gifts_back": 2}
+    assert client.get("/v1/staff/readers/a/plan", headers=STAFF).json()["plan"]["plan"] == "pro"
+
+
+def test_the_launch_on_the_server(client, capsys):
+    staff._cli(["launch", "off"])
+    assert "not open, ended" in capsys.readouterr().out
+    staff._cli(["launch", "on"])
+    assert ": open;" in capsys.readouterr().out
