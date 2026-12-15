@@ -61,7 +61,7 @@ def test_the_best_rank_first_and_places_kept():
         assert (await a.until("go"))["url"] == "ws://judge"
         b = await Reader().ask(port, 2)  # rank 2: only places - kept = 1, in use
         assert (await b.next())["type"] == "queue"
-        c = await Reader().ask(port, 0)  # Medium or Pro: the kept place
+        c = await Reader().ask(port, 0)  # a reader: the kept place
         assert (await c.until("go"))["type"] == "go"
         assert line.used == 2
         await asyncio.sleep(0.1)
@@ -96,7 +96,7 @@ def test_a_place_comes_back_when_the_worker_closes():
 
 def test_positions_follow_the_ranks():
     async def go():
-        line, server, watching, port = await serve(places=1, kept=0, trial_wait=5, overflow_after=5)
+        line, server, watching, port = await serve(places=1, kept=0, test_wait=5, overflow_after=5)
         a = await Reader().ask(port, 0)
         await a.until("go")
         t = await Reader().ask(port, 2)
@@ -113,12 +113,12 @@ def test_positions_follow_the_ranks():
 
 def test_full_and_busy_after_waiting_too_long():
     async def go():
-        line, server, watching, port = await serve(places=1, kept=0, overflow_after=0.3, trial_wait=0.6)
+        line, server, watching, port = await serve(places=1, kept=0, overflow_after=0.3, test_wait=0.6)
         a = await Reader().ask(port, 0)
         await a.until("go")
         p = await Reader().ask(port, 0)
         t = await Reader().ask(port, 2)
-        assert (await p.until("full"))["type"] == "full"  # Medium or Pro: RunPod later; "full" for now
+        assert (await p.until("full"))["type"] == "full"  # a reader, after OVERFLOW_AFTER
         assert (await t.until("busy"))["type"] == "busy"
         assert line.used == 1
         server.close()

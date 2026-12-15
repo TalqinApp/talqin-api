@@ -1,4 +1,4 @@
-"""Pro's saved mistakes (mistakes.py): the marked words kept as text (no audio), let go (days, how many), the
+"""The saved mistakes (mistakes.py): the marked words kept as text (no audio), let go (days, how many), the
 history, statistics and deletion. On a real PostgreSQL.
 
 Run:  TALQIN_TEST_DATABASE=postgresql://talqin:test@127.0.0.1:55432/talqin python -m pytest talqin/core/test_mistakes.py
@@ -82,9 +82,3 @@ def test_deleting_the_account_deletes_them(db):
     accounts.delete_reader("a")
     with accounts.pool.connection() as conn:
         assert conn.execute("select count(*) from mistakes").fetchone()[0] == 0
-
-
-def test_weeks_from_sunday():
-    sat = datetime(2026, 11, 21, 23, 30, tzinfo=plans.DZ)  # a Saturday night in Algeria: still that week
-    assert plans.week_start(plans.day_of(sat)).isoformat() == "2026-11-15"
-    assert plans.week_start(plans.day_of(sat + timedelta(hours=1))).isoformat() == "2026-11-22"

@@ -8,7 +8,7 @@ talqin-app, on phones and in the browser). Without the model, everything runs on
 
 Setting: the riwayah's streaming model folder (config.py: STREAM_MODEL_DIR, ./run.sh --stream <folder>), with
 model.int8.onnx and tokens.txt (an icefall streaming Zipformer CTC exported for sherpa-onnx). Default for Warsh:
-models/talqin_stream_v1_0.
+models/talqin_stream_v1_1.
 """
 import hashlib
 import json
@@ -32,7 +32,7 @@ class StreamModel:
         for f in (MODEL, TOKENS):
             digest.update((self.dir / f).read_bytes())
         self.version = digest.hexdigest()[:16]  # in the files' address: a new model is downloaded once, then cached
-        # "talqin_stream_v1_0_pass1/model_stream" -> "talqin_stream_v1_0_pass1"
+        # "talqin_stream_v1_1/model_stream" -> "talqin_stream_v1_1"
         self.name = self.dir.parent.name if self.dir.name.startswith("model") else self.dir.name
         self.size = (self.dir / MODEL).stat().st_size
 
@@ -61,7 +61,7 @@ def load(riwayah, vocab):
 
 
 def sounds(quran, locator, istiadha):
-    """The Quran as the device searches it: the server's own sound stream, word by word, as characters (/api/sounds)."""
+    """The Quran as the device searches it: the server's own sound stream, word by word, as characters (/v1/riwayat/{id}/sounds)."""
     from .checker import HARAKA, LETTER, LONG, SHADDA, SUKUN  # here: talqin.core loads stream.py without the checker
     data = {"chars": quran.char, "words": [quran.encode(ts) for ts in quran.toks], "spans": locator.spans,
             "basmala": [w for w, a in enumerate(quran.ayah) if a == 0], "istiadha": istiadha,

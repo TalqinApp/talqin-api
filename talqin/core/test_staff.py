@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from . import accounts, plans, recordings, staff
 from .test_accounts import KEY, URL
 
-STAFF = {"Authorization": "Bearer staff-key", "X-Staff-User": "salim"}
+STAFF = {"Authorization": "Bearer staff-key", "X-Staff-User": "amal"}
 
 
 @pytest.fixture
@@ -43,7 +43,7 @@ def test_a_readers_minutes(client):
     assert (d["today"]["limit"], d["today"]["used"], d["today"]["left"], d["quota"]) == (60, 10, 50, None)
     assert d["usage"][0]["minutes"] == 10
     d = client.put("/v1/staff/readers/a/quota", headers=STAFF, json={"extra_minutes_day": 30, "note": "a teacher"}).json()
-    assert d["today"]["limit"] == 90 and d["quota"]["by"] == "salim" and d["log"][0]["action"] == "quota"
+    assert d["today"]["limit"] == 90 and d["quota"]["by"] == "amal" and d["log"][0]["action"] == "quota"
     d = client.put("/v1/staff/readers/a/quota", headers=STAFF, json={"unlimited": True}).json()
     assert d["today"]["limit"] is None and d["today"]["left"] is None
     d = client.delete("/v1/staff/readers/a/quota", headers=STAFF).json()

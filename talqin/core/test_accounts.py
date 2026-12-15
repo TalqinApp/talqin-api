@@ -181,7 +181,7 @@ def test_an_email_account_only_confirmed_and_at_a_known_provider(client):
 
 def test_one_account_per_mailbox(client):
     assert client.get("/v1/me", headers=by_email("reader-a", "a.b+one@gmail.com")).status_code == 200
-    # the same mailbox written another way: another account for the same person (a second trial, a second free plan)
+    # the same mailbox written another way: another account for the same person (a second hour of checking a day)
     for email in ("ab@gmail.com", "A.B@googlemail.com", "ab+two@gmail.com"):
         r = client.get("/v1/me", headers=by_email("reader-b", email))
         assert (r.status_code, r.json()) == (403, {"detail": "email-taken"}), email

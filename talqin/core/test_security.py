@@ -1,8 +1,7 @@
 """Attacks on core, each one stopped (limits.py and the modules' own checks), on a real PostgreSQL where it needs one:
 sign-ins that are not Google's for this project, the staff's and readers' routes without their keys, another reader's
 clips, requests too big, recitations too many or too fast, the judge's places taken by one account, uploads that would
-fill the disk, reports and recitations without end, two upgrades paid to pay less, a webhook sent twice at once, a way
-back after paying to another site, the judge answering others than core, and errors telling what is inside.
+fill the disk, reports and recitations without end, the judge answering others than core, and errors telling what is inside.
 
 Run:  TALQIN_TEST_DATABASE=postgresql://talqin:test@127.0.0.1:55432/talqin python -m pytest talqin/core/test_security.py
 """

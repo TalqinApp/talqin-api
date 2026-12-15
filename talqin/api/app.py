@@ -18,7 +18,7 @@ from ..web import OnlyFrom
 from . import guard
 from .routes import answers, engines, packed, router
 
-FILES = ("/v1/files/", "/api/stream/")  # the streaming model's files: never compressed, cached for good
+FILES = "/v1/files/"  # the streaming model's files: never compressed, cached for good
 ALLOW = {a.strip() for a in os.environ.get("JUDGE_ALLOW", "").split(",") if a.strip()}
 
 

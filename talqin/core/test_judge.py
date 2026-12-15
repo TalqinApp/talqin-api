@@ -153,7 +153,7 @@ def test_a_recitation_judged(setup):
 
 
 def test_waiting_in_line_keeps_what_was_said(setup):
-    b, client = setup(places=1, kept=0, overflow_after=10, trial_wait=10)
+    b, client = setup(places=1, kept=0, overflow_after=10, test_wait=10)
     with client.websocket_connect("/v1/riwayat/warsh/recite") as a:
         a.send_text(json.dumps(start()))
         assert a.receive_json()["type"] == "started"

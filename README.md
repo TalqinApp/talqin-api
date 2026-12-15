@@ -39,12 +39,13 @@ pip install -r requirements.txt
 Then the models, in `models/`:
 
 - `talqin_model_v1_0/`: the big model, which checks mistakes. It is not published yet.
-- `talqin_stream_v1_0/`: the small model, which devices run:
+- `talqin_stream_v1_1/`: the small model, which devices run
+  ([talqin-zipformer-warsh](https://huggingface.co/TalqinApp/talqin-zipformer-warsh)):
 
   ```bash
-  mkdir -p models/talqin_stream_v1_0 && cd models/talqin_stream_v1_0
-  curl -O https://core.talqin.app/v1/files/stream/2dd2cb363c376e3b/model.int8.onnx
-  curl -O https://core.talqin.app/v1/files/stream/2dd2cb363c376e3b/tokens.txt
+  mkdir -p models/talqin_stream_v1_1 && cd models/talqin_stream_v1_1
+  curl -LO https://huggingface.co/TalqinApp/talqin-zipformer-warsh/resolve/v1.1/model.int8.onnx
+  curl -LO https://huggingface.co/TalqinApp/talqin-zipformer-warsh/resolve/v1.1/tokens.txt
   ```
 
 Start it:

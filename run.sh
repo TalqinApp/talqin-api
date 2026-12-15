@@ -6,7 +6,7 @@
 #   ./run.sh --int8 [/path/to/model]    the model compressed to 8 bits, on the CPU (even with a GPU)
 #   ./run.sh --network                  also open to other devices, at this computer's IP (see README.md)
 #   ./run.sh --stream /path/to/model    the streaming model that devices run to follow the reciter
-#                                       (default models/talqin_stream_v1_0; without one, the server follows)
+#                                       (default models/talqin_stream_v1_1; without one, the server follows)
 set -e
 host=127.0.0.1  # this computer only
 while [ $# -gt 0 ]; do

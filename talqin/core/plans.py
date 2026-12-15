@@ -1,5 +1,5 @@
 """What readers may do: everything, free, for every reader with an account. Only mistake checking is counted, because
-one computer at home judges for everyone: CHECK_MINUTES_DAY minutes of recitation a day for each account (the audio
+one computer judges for everyone: CHECK_MINUTES_DAY minutes of recitation a day for each account (the audio
 sent to the judge), again from midnight in Algeria (UTC+1, no summer time). The staff can give a reader more, or no
 limit (staff.py).
 
@@ -56,10 +56,6 @@ def now():
 
 def day_of(t):
     return t.astimezone(DZ).date()
-
-
-def week_start(day):
-    return day - timedelta(days=(day.weekday() + 1) % 7)  # Sunday
 
 
 def midnight(day):

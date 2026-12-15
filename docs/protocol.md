@@ -28,12 +28,10 @@ A riwayah is named by its id: `warsh` for now (see `talqin/riwayat/`).
 - Web pages at other addresses may call the API when they are listed in `TALQIN_ORIGINS` (CORS, and the same check for
   the WebSocket). A page at the API's own address (behind the same proxy) is always allowed, and so is an app (it
   sends no `Origin`).
-- The addresses from before `/v1` (`/api/quran`, `/api/info`, `/api/sounds`, `/api/stream/...`, `/api/ws`) still
-  answer for the default riwayah, for pages built before. They will go.
 
 ## A reader's progress: `/v1/me` (production server)
 
-Each request carries the Firebase ID token of the app's Google sign-in (`Authorization: Bearer <token>`); the server
+Each request carries the Firebase ID token of the app's sign-in, with Google or an email (`Authorization: Bearer <token>`); the server
 keeps the account's id (uid), name and email. 401: no valid sign-in; 503: this server keeps no accounts. An account may
 be open on any number of devices at once. Only mistake detection is counted: an hour a day for each account, as one
 computer does it for everyone. `GET /v1/plans`, `POST /v1/me/launch` and `/v1/me/device` only answer older apps.

@@ -71,8 +71,8 @@ services:
       JUDGE_URL: ${JUDGE_URL:-}  # ws://10.0.0.2:8791, through the tunnel; none: no mistake checking
       JUDGE_PLACES: ${JUDGE_PLACES:-10}
       JUDGE_KEPT: ${JUDGE_KEPT:-2}
-      OVERFLOW_AFTER: ${OVERFLOW_AFTER:-120}  # no RunPod yet: a reader waits for a place (not "full" after 20 s)
-      TRIAL_WAIT: ${TRIAL_WAIT:-120}
+      OVERFLOW_AFTER: ${OVERFLOW_AFTER:-120}  # seconds a reader waits for a place before "full"
+      TEST_WAIT: ${TEST_WAIT:-120}
       DISCORD_WEBHOOK_ALERTS: ${DISCORD_WEBHOOK_ALERTS:-}
       JUDGE_ALERTS: ${JUDGE_ALERTS:-0}  # the judge down told on Discord: 1; off while mistake detection is closed
     expose:
@@ -115,5 +115,5 @@ volumes:
   caddy_data:
   caddy_config:
   db_data:  # the readers' progress: deploy/backup.sh copies it each night
-  recordings:  # the shared recordings (the dashboard keeps a copy on the second storage)
+  recordings:  # the shared recordings (recordings.py)
   mistakes:  # the reports' sounds (reports.py; the saved mistakes are kept as text, in the database)

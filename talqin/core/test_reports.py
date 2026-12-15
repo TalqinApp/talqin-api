@@ -1,4 +1,4 @@
-"""Readers' reports on verdicts (reports.py), on a real PostgreSQL: Medium and Pro only; a recitation's word with its
+"""Readers' reports on verdicts (reports.py), on a real PostgreSQL: a recitation's word with its
 sound, or a saved mistake with its clip; once per word; the team's list, sound and review; a phrase labelled for a
 reader who does not share their recitations.
 

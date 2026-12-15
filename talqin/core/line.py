@@ -11,14 +11,14 @@ A worker (judge.py) asks for a place over TCP, one JSON line each way:
     -> {"type": "queue", "position": n, "wait_s": s}  while waiting (again when the position changes)
     -> {"type": "go", "url": "ws://10.0.0.2:8791"}   a place, kept until the worker closes the connection
     -> {"type": "full"}   ranks 0 and 1: no place within OVERFLOW_AFTER seconds, or no judge (overflow())
-    -> {"type": "busy"}   rank 2: no place within TRIAL_WAIT seconds, or no judge
+    -> {"type": "busy"}   rank 2: no place within TEST_WAIT seconds, or no judge
     -> {"type": "replaced"}   the same "who" asked again (another recitation of the same account): one place, or one
                               wait, per account, for the newest; this connection is closed
   {"want": "status"} -> {"up", "places", "used", "waiting", "brake", "refusing", "gpu_c", "cpu_c"}
 
 Run:  python -m talqin.core.line
 Settings: JUDGE_URL (ws://10.0.0.2:8791; none: no judge), JUDGE_PLACES (10), JUDGE_KEPT (2), OVERFLOW_AFTER (120),
-TRIAL_WAIT (120), HEAT_PLACES (6), LINE_PORT (8200), DISCORD_WEBHOOK_ALERTS, JUDGE_ALERTS (1; 0: the judge down is
+TEST_WAIT (120), HEAT_PLACES (6), LINE_PORT (8200), DISCORD_WEBHOOK_ALERTS, JUDGE_ALERTS (1; 0: the judge down is
 not told on Discord, as while mistake detection is closed).
 """
 import asyncio
@@ -56,12 +56,12 @@ class Waiter:
 
 
 class Line:
-    def __init__(self, url, places=10, kept=2, overflow_after=20.0, trial_wait=120.0, heat_places=6,
+    def __init__(self, url, places=10, kept=2, overflow_after=20.0, test_wait=120.0, heat_places=6,
                  heat_on=(77, 79), heat_off=(72, 74), cool_s=60.0, every_s=10.0, fails_down=3, alert_after=120.0,
                  health=None, alert=None):
         self.url = url
         self.most, self.kept, self.heat_places = places, kept, heat_places
-        self.overflow_after, self.trial_wait = overflow_after, trial_wait
+        self.overflow_after, self.test_wait = overflow_after, test_wait
         self.heat_on, self.heat_off, self.cool_s = heat_on, heat_off, cool_s
         self.every_s, self.fails_down, self.alert_after = every_s, fails_down, alert_after
         self.health = health or (lambda: fetch_health(self.url))  # blocking: run in a thread
@@ -137,7 +137,7 @@ class Line:
         self.waiting.append(w)
         self.dispatch()
         gone = asyncio.ensure_future(reader.read(1))  # the worker closed: the reader left, or is done
-        deadline = t0 + (self.overflow_after if rank < 2 else self.trial_wait)
+        deadline = t0 + (self.overflow_after if rank < 2 else self.test_wait)
         got, result, shown, waited, held = False, "left", None, 0.0, 0.0
         try:
             while not w.fut.done():
@@ -279,7 +279,7 @@ def from_env():
     e = os.environ.get
     webhook = e("DISCORD_WEBHOOK_ALERTS", "") if e("JUDGE_ALERTS", "1") != "0" else ""
     return Line(e("JUDGE_URL", "").strip(), places=int(e("JUDGE_PLACES", "10")), kept=int(e("JUDGE_KEPT", "2")),
-                overflow_after=float(e("OVERFLOW_AFTER", "120")), trial_wait=float(e("TRIAL_WAIT", "120")),
+                overflow_after=float(e("OVERFLOW_AFTER", "120")), test_wait=float(e("TEST_WAIT", "120")),
                 heat_places=int(e("HEAT_PLACES", "6")),
                 alert=(lambda text: post_alert(webhook, text)) if webhook else None)
 

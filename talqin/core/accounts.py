@@ -130,11 +130,6 @@ def signing_key(token):
     return _keys.get_signing_key_from_jwt(token).key
 
 
-def uid_of(token):
-    """The account id in a Firebase ID token for this project; ValueError when it is not one (or no longer valid)."""
-    return claims_of(token)["sub"]
-
-
 def claims_of(token):
     """What a Firebase ID token for this project says (sub: the account id; name, email: from Google); ValueError
     when it is not one (or no longer valid)."""

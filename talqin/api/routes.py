@@ -8,9 +8,6 @@
   WS  /v1/riwayat/{id}/recite            one recitation: audio in; the place and the verdicts out
   GET /v1/health                         for core's line (talqin/core/line.py): recitations running, temperatures,
                                          whether new ones are refused (guard.py)
-
-The addresses from before /v1 (/api/...) answer for the default riwayah, for pages built before; remove them once
-none is left.
 """
 import asyncio
 import threading
@@ -101,34 +98,3 @@ async def recite_here(socket, rid):
     session = Session(engines[rid], send)
     threading.Thread(target=session.run, daemon=True).start()
     await feed(socket, session.inbox)
-
-
-# The addresses from before /v1, for the default riwayah (old pages).
-def default():
-    return next(iter(engines))
-
-
-@router.get("/api/quran", include_in_schema=False)
-def old_quran(request: Request):
-    return quran(default(), request)
-
-
-@router.get("/api/sounds", include_in_schema=False)
-def old_sounds(request: Request):
-    return sounds(default(), request)
-
-
-@router.get("/api/info", include_in_schema=False)
-def old_info():
-    i = info(engines[default()])
-    return {**i["model"], "stream": i["stream"]}
-
-
-@router.get("/api/stream/{version}/{name}", include_in_schema=False)
-def old_stream_file(version: str, name: str):
-    return stream_file(version, name)
-
-
-@router.websocket("/api/ws")
-async def old_recite(socket: WebSocket):
-    await recite(socket, default())

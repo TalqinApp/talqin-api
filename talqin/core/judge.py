@@ -1,5 +1,5 @@
 """Mistake checking, relayed: a recitation that asks for it ("check": true in its start message) is judged by the judge
-(talqin.api, on a GPU at home through the tunnel), not here. The worker asks the line (line.py) for a place, tells the
+(talqin.api, on another computer with a GPU, through a private tunnel), not here. The worker asks the line (line.py) for a place, tells the
 reader their place in line meanwhile, keeps what they recite while they wait (up to 2 minutes), then passes everything
 both ways: the reader's messages and audio to the judge, the judge's messages back.
 
@@ -7,7 +7,7 @@ Who may check, and how much of the day's time they have left, is decided by may_
 the judge's own (docs/protocol.md):
   {"type": "queue", "position": n, "wait_s": s}   waiting for a place
   {"type": "following", "why": ...}               this recitation is not judged (or no longer): the reader goes on
-                                                  following; why: "busy" (a long line), "full" (no place: RunPod later),
+                                                  following; why: "busy" (a long line), "full" (no place),
                                                   "down" (the judge stopped answering), "limit" (the day's minutes
                                                   are used up; "resets": when), "sign-in", "elsewhere"
                                                   (the same account began a checking recitation elsewhere: one at a

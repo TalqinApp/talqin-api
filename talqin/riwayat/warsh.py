@@ -20,5 +20,5 @@ WARSH = Riwayah(
     fold_safe_prefix=("raa_", "lam_"),
     other_way="وجه آخر جائز في رواية ورش",
     model="talqin_model_v1_0",
-    stream="talqin_stream_v1_0",
+    stream="talqin_stream_v1_1",
 )

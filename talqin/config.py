@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]  # the repo
 DATA = ROOT / "data"  # per riwayah: the Mushaf text, and the index built from it at the first start
 MODELS = ROOT / "models"  # the default model folders (not in git)
 INT8 = os.environ.get("INT8") == "1"  # the judging model compressed to 8 bits, on the CPU (./run.sh --int8)
-# The riwayat this server loads (TALQIN_RIWAYAT=warsh,hafs); the first one also answers the old /api/... addresses.
+# The riwayat this server loads (TALQIN_RIWAYAT=warsh,hafs); the first is the default one.
 RIWAYAT = [r.strip() for r in os.environ.get("TALQIN_RIWAYAT", "warsh").split(",") if r.strip()]
 # Web pages at other addresses allowed to call the API (TALQIN_ORIGINS=https://talqin.app,https://...; "*": any page).
 # A page at the API's own address (behind the same proxy) is always allowed, and so is an app (no browser). The

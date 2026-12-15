@@ -4,9 +4,8 @@ guest's are kept under the app's random id for the install, no account).
 The app asks once whether to share, keeps each recitation, and sends it on any network: its audio (16 kHz mono 16-bit WAV,
 at most 12 minutes a part) and the phrases its tracker heard, cut at pauses as the training clips are. Here each
 phrase is cut at the pauses around it (the tracker's loudness rule), kept as FLAC, and given the time of each word
-(the streaming model's sounds lined up with the words' sounds, as word_times.py does for the reciters, without
-the stray sound the model writes where its audio starts). The dashboard
-(Django) reads what changed from the feed, copies the audio, and keeps a copy on the second storage. The home server keeps all of it (home.py).
+(the streaming model's sounds lined up with the words' sounds, without the stray sound the model writes where its
+audio starts). The dashboard reads what changed from the feed. The home server keeps all of it, with a copy in a private storage (home.py).
 
   PUT    /v1/me/recordings/{id}          one recitation: form fields `meta` (JSON, below) and `audio` (the WAV)
   DELETE /v1/me/recordings               all of the reader's recordings, here and (through the feed) in the dashboard
@@ -614,13 +613,12 @@ class Cutter:
 
 
 def work_one(cutters):
-    """Cuts the oldest recording waiting, if any (False: none waiting); the website's old recordings
-    (old_recordings.py) only when no reader's own is waiting."""
+    """Cuts the oldest recording waiting, if any (False: none waiting)."""
     with accounts.pool.connection() as conn:
         conn.execute(f"update recordings set state = 'failed' where state = 'new' and tries >= {TRIES}")
         row = conn.execute(f"""update recordings set tries = tries + 1 where id = (
                                    select id from recordings where state = 'new' and tries < {TRIES}
-                                   order by coalesce(meta->>'source', '') = 'old', created
+                                   order by created
                                    limit 1 for update skip locked)
                                returning id, created, meta, device, guest""").fetchone()
     if row is None:
@@ -647,7 +645,8 @@ def work_one(cutters):
                 "uid": done[0], "guest": guest, "device": device, "publish": done[1], "created": created.isoformat(),
                 "seconds": round(seconds, 2), "pieces": pieces,
                 **{k: meta.get(k) for k in ("riwayah", "mode", "app", "tracking", "at", "reader")},
-                # a report's phrase, an old recording; where it was recited (the dashboard's screen and context)
+                # a report's phrase, or a recording brought from elsewhere ("old": what was known of it there); where it
+                # was recited (the dashboard's screen and context)
                 **{k: meta[k] for k in ("source", "old", "screen", "context") if k in meta}})
     if done is None:  # deleted meanwhile: what was just written goes too
         remove(rid)
