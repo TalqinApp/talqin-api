@@ -113,20 +113,12 @@ def test_who_may_check(db):
 
 
 def test_deleting_an_account(db):
-    """What it used goes, and what is left of it in the tables of when there were plans, where a database has them."""
-    for old_tables in (False, True):
-        with db.connection() as conn:
-            conn.execute("insert into readers (uid) values ('a')")
-            conn.execute("insert into quota (uid) values ('a')")
-            conn.execute("delete from readers_gone")
-            if old_tables:
-                conn.execute("create table if not exists plan_grants (uid text)")
-                conn.execute("insert into plan_grants values ('a'), ('b')")
-        plans.spend("a", 1, 1)
-        accounts.delete_reader("a")
-        with db.connection() as conn:
-            assert conn.execute("select count(*) from usage").fetchone()[0] == 0
-            assert conn.execute("select count(*) from quota").fetchone()[0] == 0
-            if old_tables:
-                assert conn.execute("select uid from plan_grants").fetchall() == [("b",)]
-                conn.execute("drop table plan_grants")
+    with db.connection() as conn:
+        conn.execute("insert into readers (uid) values ('a')")
+        conn.execute("insert into quota (uid) values ('a'), ('b')")
+        conn.execute("delete from readers_gone")
+    plans.spend("a", 1, 1)
+    accounts.delete_reader("a")
+    with db.connection() as conn:
+        assert conn.execute("select count(*) from usage").fetchone()[0] == 0
+        assert conn.execute("select uid from quota").fetchall() == [("b",)]

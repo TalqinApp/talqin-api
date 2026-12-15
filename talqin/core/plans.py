@@ -141,13 +141,9 @@ async def checks(start):
 
 
 def forget(conn, uid, keep_recordings):
-    """Deleting an account: its usage and quota go, and what is left of it in the tables of when there were plans (kept
-    in the databases that have them; a new one has none)."""
+    """Deleting an account: its usage and quota go."""
     conn.execute("delete from usage where uid = %s", (uid,))
     conn.execute("delete from quota where uid = %s", (uid,))
-    for table in ("trials", "plan_grants"):
-        if conn.execute("select to_regclass(%s)", (table,)).fetchone()[0]:
-            conn.execute(f"delete from {table} where uid = %s", (uid,))  # table: one of the two above
 
 
 accounts.on_forget.append(forget)
