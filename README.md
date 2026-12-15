@@ -38,7 +38,7 @@ Talqin is two repos, side by side in one folder:
 1. Get the code:
 
    ```
-   git clone https://github.com/TalqinCore/talqin-api.git
+   git clone https://github.com/TalqinApp/talqin-api.git
    cd talqin-api
    ```
 
@@ -103,7 +103,7 @@ The setup has not been tested on Windows yet. The steps below should work; if so
 2. Get the code, in PowerShell:
 
    ```
-   git clone https://github.com/TalqinCore/talqin-api.git
+   git clone https://github.com/TalqinApp/talqin-api.git
    cd talqin-api
    ```
 
