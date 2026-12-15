@@ -17,10 +17,9 @@ Run:  uvicorn talqin.core.app:app   (deploy/README.md; the data from `python -m 
   GET /v1/email-domains                   the email providers an email-and-password account may use (email_rules.py)
   .../v1/staff/...                        for the dashboard: what changed, the recordings' audio (recordings.py)
   PUT /v1/devices/{id}                    each device's following and speed, for statistics (devices.py)
-  GET /v1/plans, /v1/me/plan              the plans, and the reader's: what is used and left (plans.py)
-  .../v1/me/mistakes...                   Pro's saved mistakes: as text, history, statistics (mistakes.py)
-  .../v1/staff/readers...                 the staff's tools for the plans: give, end, quota, trial (staff.py)
-  POST /v1/billing/checkout, /chargily    paying for a plan with Chargily (billing.py)
+  GET /v1/me/plan                         everything is open and free; the reader's checking minutes today (plans.py)
+  .../v1/me/mistakes...                   the saved mistakes: as text, history, statistics (mistakes.py)
+  .../v1/staff/readers...                 the staff's tools for a reader's checking minutes (staff.py)
   POST /v1/me/reports                     a word the reader thinks was judged wrong, with its sound (reports.py)
 """
 import asyncio
@@ -41,7 +40,7 @@ from .. import config
 from ..riwayat import served
 from ..stream import StreamModel
 from ..web import AUDIO, allowed, packed, pcm, send_packed
-from . import accounts, billing, devices, email_rules, judge, limits, mistakes, plans, recordings, reports, staff, tafsir
+from . import accounts, devices, email_rules, home, judge, limits, mistakes, plans, recordings, reports, staff, tafsir
 from .hearing import recognizer
 from .session import MAX_LATE, FollowSession
 from .sounds import Sounds, SoundsLocator
@@ -122,11 +121,11 @@ def create_app():
     app.include_router(accounts.router)
     app.include_router(email_rules.router)
     app.include_router(recordings.router)
+    app.include_router(home.router)
     app.include_router(devices.router)
     app.include_router(plans.router)
     app.include_router(mistakes.router)
     app.include_router(staff.router)
-    app.include_router(billing.router)
     app.include_router(reports.router)
     app.include_router(tafsir.router)
 

@@ -1,17 +1,17 @@
 """The waiting line for mistake checking: one process for all of core's workers (the compose service "line"). At most
-JUDGE_PLACES recitations are judged at once; the others wait: Medium and Pro first (rank 0), then Basic (1), then the
-trial (2), first come first served inside each. Basic and the trial use at most JUDGE_PLACES - JUDGE_KEPT places, so
-a Medium or Pro reader finds one quickly. The line also watches the judge (GET /v1/health every 10 s, down after 3
+JUDGE_PLACES recitations are judged at once; the others wait, first come first served. Every reader has rank 0; ranks 1
+and 2 (the staff's tests, when the judge is tried under load) come after them, and use at most JUDGE_PLACES -
+JUDGE_KEPT places. The line also watches the judge (GET /v1/health every 10 s, down after 3
 failures), takes fewer at once while it is hot (the heat brake), and tells Discord when the judge has been down for 2
 minutes, and when it is back.
 
 A worker (judge.py) asks for a place over TCP, one JSON line each way:
 
-  {"want": "place", "rank": 0 | 1 | 2, "who": "...", "plan": "pro"}
+  {"want": "place", "rank": 0 | 1 | 2, "who": "..."}
     -> {"type": "queue", "position": n, "wait_s": s}  while waiting (again when the position changes)
     -> {"type": "go", "url": "ws://10.0.0.2:8791"}   a place, kept until the worker closes the connection
     -> {"type": "full"}   ranks 0 and 1: no place within OVERFLOW_AFTER seconds, or no judge (overflow())
-    -> {"type": "busy"}   the trial: no place within TRIAL_WAIT seconds, or no judge
+    -> {"type": "busy"}   rank 2: no place within TRIAL_WAIT seconds, or no judge
     -> {"type": "replaced"}   the same "who" asked again (another recitation of the same account): one place, or one
                               wait, per account, for the newest; this connection is closed
   {"want": "status"} -> {"up", "places", "used", "waiting", "brake", "refusing", "gpu_c", "cpu_c"}
@@ -110,10 +110,10 @@ class Line:
         return max(5, 5 * math.ceil(s / 5))
 
     def overflow(self, rank):
-        """No place for this reader. Ranks 0 and 1 go to RunPod here, once it is there; for now "full"."""
+        """No place for this reader. "full": the apps say to try again later."""
         return "full" if rank < 2 else "busy"
 
-    async def place(self, reader, writer, rank, who, plan):
+    async def place(self, reader, writer, rank, who):
         """A worker asks for a place: the answers as the module says. The place, once given, is kept until the worker
         closes the connection."""
         def send(msg):
@@ -122,7 +122,7 @@ class Line:
         t0 = time.monotonic()
         if not self.up:
             send({"type": self.overflow(rank)})
-            log(event="place", who=who, plan=plan, rank=rank, result=self.overflow(rank), why="judge down")
+            log(event="place", who=who, rank=rank, result=self.overflow(rank), why="judge down")
             return
         if who:
             old = self.holders.get(who)
@@ -174,7 +174,7 @@ class Line:
             if who and self.holders.get(who) is writer:
                 del self.holders[who]
             self.dispatch()
-            log(event="place", who=who, plan=plan, rank=rank, result=result, waited=round(waited, 1),
+            log(event="place", who=who, rank=rank, result=result, waited=round(waited, 1),
                 held=round(held, 1))
 
     def status(self):
@@ -259,7 +259,7 @@ class Line:
                 await writer.drain()
             elif req.get("want") == "place":
                 rank = min(RANKS - 1, max(0, int(req.get("rank", RANKS - 1))))
-                await self.place(reader, writer, rank, str(req.get("who", ""))[:80], str(req.get("plan", ""))[:20])
+                await self.place(reader, writer, rank, str(req.get("who", ""))[:80])
         except Exception as ex:
             if not isinstance(ex, (ConnectionError, asyncio.IncompleteReadError)):
                 log(event="error", error=repr(ex)[:200])

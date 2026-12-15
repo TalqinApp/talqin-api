@@ -29,17 +29,11 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(mistakes, "DIR", tmp_path)
     accounts.open_db()
     with accounts.pool.connection() as conn:
-        conn.execute("truncate readers, readers_gone, plan_grants, trials, usage, quota, mistakes, reports, recordings, feed cascade")
+        conn.execute("truncate readers, readers_gone, usage, quota, mistakes, reports, recordings, feed cascade")
     app = FastAPI()
     app.include_router(reports.router)
     yield TestClient(app)
     accounts.close_db()
-
-
-def plan(uid, name):
-    with accounts.pool.connection() as conn:
-        conn.execute("""insert into plan_grants (uid, plan, starts, ends, source) values (%s, %s, now() - interval '1 day',
-                        now() + interval '29 days', 'staff')""", (uid, name))
 
 
 def wav(seconds=0.3):
@@ -63,16 +57,12 @@ def send(client, uid, audio=WORD, **data):
     return client.post("/v1/me/reports", headers=as_(uid), data={"data": json.dumps(data)}, files=files)
 
 
-def test_medium_and_pro_only(client):
-    plan("b", "basic")
-    assert send(client, "b", session="r1:64875").status_code == 403
-    plan("m", "medium")
+def test_a_report_is_kept(client):
     assert send(client, "m", session="r1:64875", reason="because").status_code == 422
     assert send(client, "m").status_code == 422  # neither a recitation's word nor a saved mistake
 
 
 def test_a_word_reported_once_with_its_sound(client, tmp_path):
-    plan("m", "medium")
     r = send(client, "m", session="r1:64875", note="I said it right")
     assert r.json()["reported"] and r.json()["id"]
     assert send(client, "m", session="r1:64875").json() == {"reported": True, "again": True}
@@ -88,20 +78,17 @@ def test_a_word_reported_once_with_its_sound(client, tmp_path):
 
 
 def test_a_saved_mistake(client, tmp_path):
-    plan("p", "pro")
     mistakes.save("p", "warsh", [item(64875)])
     with accounts.pool.connection() as conn:
         mid = conn.execute("select id from mistakes where uid = 'p'").fetchone()[0]
     r = send(client, "p", audio=None, mistake=mid)
     assert r.status_code == 200
     assert r.json()["audio"] is False  # saved mistakes keep no audio
-    plan("q", "pro")
     assert send(client, "q", audio=None, mistake=mid).status_code == 404  # not theirs
 
 
 def test_a_word_judged_correct(client):
     # read wrong, judged correct: reported with its sound like any other
-    plan("m", "medium")
     r = send(client, "m", session="r2:64875", verdict="ok", kind=None, reason="missed")
     assert r.status_code == 200
     got = client.get("/v1/staff/reports", headers=STAFF).json()["reports"][0]
@@ -110,7 +97,6 @@ def test_a_word_judged_correct(client):
 
 def test_words_of_one_phrase_share_its_sound(client):
     # a second word of the same phrase points to the first one's sound: kept once, for both
-    plan("m", "medium")
     first = send(client, "m", session="r3:64875", details={"words": [{"w": 64875, "t0": 0.2, "t1": 0.6}]}).json()
     assert first["audio"]
     second = send(client, "m", audio=None, session="r3:64876", audio_of=first["id"]).json()
@@ -121,7 +107,6 @@ def test_words_of_one_phrase_share_its_sound(client):
     got = client.get("/v1/staff/reports", headers=STAFF).json()["reports"]
     assert got[1]["details"]["words"][0]["t1"] == 0.6
     # not another reader's sound, nor a report that has none
-    plan("q", "pro")
     assert send(client, "q", audio=None, session="r4:1", audio_of=first["id"]).status_code == 409
     bare = send(client, "m", audio=None, session="r3:64877").json()
     assert bare["audio"] is False
@@ -143,7 +128,6 @@ def about(uid, share, details=None):
 
 def test_a_phrase_labelled_for_a_reader_who_does_not_share(client, monkeypatch, tmp_path):
     monkeypatch.setattr(recordings, "DIR", tmp_path / "recordings")
-    plan("m", "medium")
     words = [{"w": 64874, "text": "a", "v": "ok", "t0": 0.1, "t1": 0.4}, {"w": 64875, "text": "b", "v": "letter", "t0": 0.4, "t1": 0.7}]
     r = send(client, "m", session="1763460000000:64875",
              details={"clip": [12.5, 16.0], "word_at": 0.4, "words": words, "mode": "memorize", "app": "1.3.2"}).json()
@@ -164,7 +148,6 @@ def test_a_phrase_labelled_for_a_reader_who_does_not_share(client, monkeypatch, 
     assert staff_list()[r["id"]]["recording"] == rec
     assert client.post(f"/v1/staff/reports/{r['id']}/label").status_code == 401
     # a reader who shares (theirs comes with their recitations), a saved mistake, no such report: not labelled here
-    plan("s", "pro")
     shared = send(client, "s", session="1763460000000:64875").json()
     about("s", True)
     assert staff_list()[shared["id"]]["shares"] is True

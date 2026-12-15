@@ -31,7 +31,7 @@ class Reader:
     async def ask(self, port, rank, who=None):
         Reader.n += 1
         self.r, self.w = await asyncio.open_connection("127.0.0.1", port)
-        self.w.write((json.dumps({"want": "place", "rank": rank, "who": who or f"r{Reader.n}", "plan": "x"}) + "\n").encode())
+        self.w.write((json.dumps({"want": "place", "rank": rank, "who": who or f"r{Reader.n}"}) + "\n").encode())
         await self.w.drain()
         return self
 
@@ -59,7 +59,7 @@ def test_the_best_rank_first_and_places_kept():
         line, server, watching, port = await serve(places=2, kept=1)
         a = await Reader().ask(port, 0)
         assert (await a.until("go"))["url"] == "ws://judge"
-        b = await Reader().ask(port, 2)  # the trial: only places - kept = 1, in use
+        b = await Reader().ask(port, 2)  # rank 2: only places - kept = 1, in use
         assert (await b.next())["type"] == "queue"
         c = await Reader().ask(port, 0)  # Medium or Pro: the kept place
         assert (await c.until("go"))["type"] == "go"
@@ -68,7 +68,7 @@ def test_the_best_rank_first_and_places_kept():
         assert line.status()["waiting"] == [0, 0, 1]
         a.leave()
         await asyncio.sleep(0.2)
-        assert line.used == 1 and line.status()["waiting"] == [0, 0, 1]  # c holds the one place the trial may use
+        assert line.used == 1 and line.status()["waiting"] == [0, 0, 1]  # c holds the one place rank 2 may use
         c.leave()
         assert (await b.until("go"))["type"] == "go"
         server.close()
@@ -101,7 +101,7 @@ def test_positions_follow_the_ranks():
         await a.until("go")
         t = await Reader().ask(port, 2)
         assert (await t.next())["position"] == 1
-        b = await Reader().ask(port, 1)  # Basic comes before the trial
+        b = await Reader().ask(port, 1)  # rank 1 comes before rank 2
         assert (await b.next())["position"] == 1
         assert (await t.next())["position"] == 2  # told again: one more before them
         a.leave()

@@ -3,16 +3,16 @@
 reader their place in line meanwhile, keeps what they recite while they wait (up to 2 minutes), then passes everything
 both ways: the reader's messages and audio to the judge, the judge's messages back.
 
-Who may check, and how much, is decided by may_check() (plans.py once the plans are there). Messages to the app besides
+Who may check, and how much of the day's time they have left, is decided by may_check() (plans.py). Messages to the app besides
 the judge's own (docs/protocol.md):
   {"type": "queue", "position": n, "wait_s": s}   waiting for a place
   {"type": "following", "why": ...}               this recitation is not judged (or no longer): the reader goes on
                                                   following; why: "busy" (a long line), "full" (no place: RunPod later),
-                                                  "down" (the judge stopped answering), "limit" (the plan's words or
-                                                  hours are used up; "resets": when), "plan", "sign-in", "elsewhere"
+                                                  "down" (the judge stopped answering), "limit" (the day's minutes
+                                                  are used up; "resets": when), "sign-in", "elsewhere"
                                                   (the same account began a checking recitation elsewhere: one at a
                                                   time per account, the newest)
-What a recitation uses is kept for the plan as it goes (every FLUSH_S seconds) and at its end.
+What a recitation uses is counted on the reader's day as it goes (every FLUSH_S seconds) and at its end.
 
 Settings: TALQIN_LINE (line:8200; none: no checking here), TALQIN_CHECK_APP (1.3.0: older apps never check here),
 TALQIN_MISTAKES (open; soon: closed to readers while the models are improved, the apps say it is coming soon; the
@@ -33,13 +33,12 @@ LINE = os.environ.get("TALQIN_LINE", "")
 CHECK_APP = os.environ.get("TALQIN_CHECK_APP", "1.3.0")
 STAFF = os.environ.get("TALQIN_STAFF_TOKEN", "")
 MISTAKES = os.environ.get("TALQIN_MISTAKES", "open")  # "soon": closed to readers for now (soon())
-RANK = {"pro": 0, "medium": 0, "basic": 1, "trial": 2}
-KEEP_S = 150  # audio kept while waiting in line, at most (the trial waits up to 2 minutes)
+KEEP_S = 150  # audio kept while waiting in line, at most (a wait is up to 2 minutes)
 KEEP_ITEMS = 6000  # ...and messages (an app sends about 10 a second: a client sending tiny ones is cut off there)
 KEEP_TEXT = 256 * 1024  # ...and the bytes of the control messages among them (each is a few dozen: big ones are not an app's)
 SR = 16000
 STATUS_S = 5  # the line's status, asked again at most this often
-FLUSH_S = 10  # what a recitation used is kept for the plan this often
+FLUSH_S = 10  # what a recitation used is counted this often
 
 
 def log(**k):
@@ -95,28 +94,23 @@ def can_check(app):
 
 
 class Who:
-    """A reader allowed to check: their id, plan, rank in the line (by the plan; the launch's free Pro: 1), and what is
-    left of their plan (None: no limit);
-    spent(words, seconds) is told what this recitation used (plans.py keeps it); features: the plan's (with
-    mistake_stats, the marked words are kept, as text: mistakes.py)."""
+    """A reader allowed to check: their id, the seconds they have left today (None: no limit) and when they come back,
+    and their rank in the line (the same for everyone; the tests give others). spent(words, seconds) is told what this
+    recitation used (plans.py keeps it)."""
 
-    def __init__(self, who, plan, left_words=None, left_s=None, resets=None, spent=None, features=(), rank=None):
-        self.who, self.plan, self.rank = who, plan, RANK.get(plan, 2) if rank is None else rank
-        self.left_words, self.left_s, self.resets = left_words, left_s, resets
-        self.spent, self.features = spent, features
+    def __init__(self, who, left_s=None, resets=None, spent=None, rank=0):
+        self.who, self.left_s, self.resets, self.spent, self.rank = who, left_s, resets, spent, rank
 
 
 async def may_check(start):
     """Who asks to check, and may they: a Who, or why not: "app" (an app from before checking here: answered as
     before, "mistakes-unavailable"), "soon" (closed to readers for now: the same), or one of following's whys
-    ("sign-in", "plan", "limit")."""
+    ("sign-in", "limit")."""
     t = start.get("test")
     if isinstance(t, dict) and STAFF and hmac.compare_digest(str(t.get("key", "")).encode(), STAFF.encode()):
-        # a test reader (real_path_test/users.py on the server): the staff's key, any plan
-        from .plans import FEATURES
-        plan = str(t.get("plan", "pro"))
-        return Who(f"test:{str(t.get('who', ''))[:40]}", plan, t.get("words"), t.get("seconds"),
-                   features=FEATURES.get(plan, ()))
+        # a test reader (real_path_test/users.py on the server): the staff's key, no account
+        rank = t.get("rank")
+        return Who(f"test:{str(t.get('who', ''))[:40]}", t.get("seconds"), rank=rank if rank in (1, 2) else 0)
     if soon():
         return "soon"  # closed to readers for now: answered as an app from before checking here
     if not new_enough(start.get("app")):
@@ -125,9 +119,9 @@ async def may_check(start):
 
 
 async def checks(start):
-    """The plans' part (plans.py)."""
-    from .plans import checks as by_plan
-    return await by_plan(start)
+    """The reader's account and their day (plans.py)."""
+    from .plans import checks as by_day
+    return await by_day(start)
 
 
 def seconds(frame, int16):
@@ -135,7 +129,7 @@ def seconds(frame, int16):
 
 
 # What an app tells the judge (docs/protocol.md), and nothing else: the judge is ours, inside, written for our own
-# pages; whoever may check (anyone, while the launch's plan is free) would otherwise write to it as they please.
+# pages; whoever may check (anyone with an account) would otherwise write to it as they please.
 MAX_WORD = 1_000_000
 SAID = ("mistakes-unavailable", "busy", "server-error")  # the errors an app knows; the judge's own words stay here
 
@@ -201,7 +195,7 @@ class Relay:
         if not isinstance(who, Who):
             await self.say({"type": "following", "why": who})
             return "answered"
-        if who.left_words == 0 or (who.left_s is not None and who.left_s <= 0):
+        if who.left_s is not None and who.left_s <= 0:
             await self.say({"type": "following", "why": "limit", "resets": who.resets})
             return "answered"
         self.who = who
@@ -210,8 +204,7 @@ class Relay:
         self.kept, self.kept_s, self.kept_text = [], 0.0, 0  # what came while waiting for a place
         self.judge = None
         self.sent_s, self.words, self.waited, self.result = 0.0, 0, 0.0, "left"
-        self.kept_words, self.kept_sent_s, self.kept_at = 0, 0.0, time.monotonic()  # what was kept for the plan
-        self.marks = "mistake_stats" in who.features  # Pro: the marked words are kept (as text, no audio)
+        self.kept_words, self.kept_sent_s, self.kept_at = 0, 0.0, time.monotonic()  # what was counted already
         self.on = True
         self.task = asyncio.ensure_future(self.run())
         return "relayed"
@@ -264,8 +257,8 @@ class Relay:
             host, port = LINE.rsplit(":", 1)
             try:
                 lr, line = await asyncio.wait_for(asyncio.open_connection(host, int(port)), 5)
-                line.write((json.dumps({"want": "place", "rank": self.who.rank, "who": self.who.who,
-                                        "plan": self.who.plan}) + "\n").encode())
+                line.write((json.dumps({"want": "place", "rank": self.who.rank, "who": self.who.who})
+                            + "\n").encode())
                 await line.drain()
             except (OSError, asyncio.TimeoutError):
                 await self.over("busy")
@@ -300,7 +293,7 @@ class Relay:
                 return
             self.result = "judged"
             if self.who.left_s is not None and self.sent_s >= self.who.left_s:
-                await self.over("limit")  # the plan's hours ran out in what was kept
+                await self.over("limit")  # the day's minutes ran out in what was kept
                 return
             async for text in judge:
                 if not isinstance(text, str):
@@ -313,11 +306,7 @@ class Relay:
                 await self.say_text(text)
                 if kind == "piece":
                     self.words += len(m.get("words") or [])
-                    if self.marks:
-                        await self.keep_marks(m)
-                    if self.who.left_words is not None and self.words >= self.who.left_words:
-                        await self.over("limit")
-                        return
+                    await self.keep_marks(m)
                     if time.monotonic() - self.kept_at >= FLUSH_S:
                         await self.flush()
                 elif kind == "done":
@@ -347,7 +336,7 @@ class Relay:
             pass
 
     async def flush(self):
-        """What the recitation used since the last time, kept for the plan (marked kept before the write: a
+        """What the recitation used since the last time, counted on the reader's day (marked so before the write: a
         recitation cancelled meanwhile never counts it twice)."""
         words, s = self.words - self.kept_words, self.sent_s - self.kept_sent_s
         self.kept_words, self.kept_sent_s, self.kept_at = self.words, self.sent_s, time.monotonic()
@@ -360,7 +349,7 @@ class Relay:
                 log(error=f"spent: {ex!r}"[:200])
 
     async def wrap_up(self, judge, line):
-        """The judge and the place let go, what the recitation used kept for the plan, and a log line."""
+        """The judge and the place let go, what the recitation used counted, and a log line."""
         for c in (judge, line):
             if c is not None:
                 try:
@@ -368,7 +357,7 @@ class Relay:
                 except Exception:
                     pass
         await self.flush()
-        log(who=self.who.who, plan=self.who.plan, result=self.result, waited=round(self.waited, 1),
+        log(who=self.who.who, result=self.result, waited=round(self.waited, 1),
             seconds=round(self.sent_s, 1), words=self.words)
 
     async def keep_marks(self, piece):

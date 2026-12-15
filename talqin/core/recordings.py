@@ -6,7 +6,7 @@ at most 12 minutes a part) and the phrases its tracker heard, cut at pauses as t
 phrase is cut at the pauses around it (the tracker's loudness rule), kept as FLAC, and given the time of each word
 (the streaming model's sounds lined up with the words' sounds, as word_times.py does for the reciters, without
 the stray sound the model writes where its audio starts). The dashboard
-(Django) reads what changed from the feed, copies the audio, and keeps a copy on the second storage.
+(Django) reads what changed from the feed, copies the audio, and keeps a copy on the second storage. The home server keeps all of it (home.py).
 
   PUT    /v1/me/recordings/{id}          one recitation: form fields `meta` (JSON, below) and `audio` (the WAV)
   DELETE /v1/me/recordings               all of the reader's recordings, here and (through the feed) in the dashboard
@@ -16,7 +16,7 @@ the stray sound the model writes where its audio starts). The dashboard
   PUT    /v1/devices/{device}/publish    the same for a guest's recordings from that install
   GET    /v1/staff/feed?after=N          what changed after N, in order: reader, reader_gone, recording,
                                          recording_gone, publish (the dashboard's key: TALQIN_STAFF_TOKEN)
-  GET    /v1/staff/audio/{id}/{n}.flac   a piece's audio
+  GET    /v1/staff/audio/{id}/{n}.flac   a piece's audio (410: let go here for room, the home server has it: home.py)
 
 meta: {"riwayah", "mode", "app", "tracking", "at", "device" (the install's id), "publish" (true: agreed),
        "screen" (where it was recited: quran, lesson, review, challenge, find, demo), "context" (a few short values
@@ -25,7 +25,8 @@ meta: {"riwayah", "mode", "app", "tracking", "at", "device" (the install's id), 
        "pieces": [{"t0", "t1" (seconds in the audio: its first and last sounds heard), "w0", "w1" (its words),
                    "special" (istiadha, basmala), "heard", "verdicts"}]}
 
-The cutting runs apart from the API, one recording at a time:   python -m talqin.core.recordings work
+The cutting runs apart from the API, every few minutes, all that waits, one at a time:
+                                                                 python -m talqin.core.recordings work
                                                                  python -m talqin.core.recordings report | retry
 A reader's request to delete what they shared (through the contact page; the app has no button for it):
   python -m talqin.core.recordings delete-reader <email or account id>   all a signed-in reader shared
@@ -371,8 +372,12 @@ def feed(after: int = 0, limit: int = 200):
 @router.get("/staff/audio/{rid}/{n}.flac", dependencies=[Depends(staff)])
 def piece_audio(rid: str, n: int):
     path = files_of(rid) / f"{n}.flac"
-    if not ID.match(rid) or not path.is_file():
+    if not ID.match(rid):
         raise HTTPException(404)
+    if not path.is_file():
+        with accounts.pool.connection() as conn:
+            gone = conn.execute("select 1 from recordings where id = %s and audio_gone is not null", (rid,)).fetchone()
+        raise HTTPException(410 if gone else 404, "its audio is on the home server only" if gone else None)
     return FileResponse(path, media_type="audio/flac")
 
 
@@ -595,7 +600,8 @@ def work_one(cutters):
         return True
     with accounts.pool.connection() as conn:
         conn.execute("select pg_advisory_xact_lock(7172)")  # the publish choice read as the feed will tell it
-        done = conn.execute("""update recordings set state = 'done', data = %s where id = %s and state = 'new'
+        done = conn.execute("""update recordings set state = 'done', data = %s, home_at = null, audio_gone = null
+                               where id = %s and state = 'new'
                                returning uid, publish""", (Jsonb({"pieces": pieces}), rid)).fetchone()
         if done is not None:
             accounts.log(conn, "recording", rid, {
@@ -612,25 +618,28 @@ def work_one(cutters):
 
 
 def work():
-    from . import mistakes  # Pro's saved mistakes: older than their days, let go each hour here
+    """Everything waiting cut, then done: the server runs it every few minutes (docker-compose.yml's recorder), so the
+    model is in memory only while there is something to cut."""
+    from . import home, mistakes  # the saved mistakes: older than their days, let go here; home: room on the disk
     accounts.open_db()
     if accounts.pool is None:
         raise SystemExit("set TALQIN_DATABASE")
-    print("recordings: cutting what comes", flush=True)
-    cutters = {}
-    trimmed = 0.0
-    while True:
-        if time.time() - trimmed > 3600:
-            trimmed = time.time()
-            try:
-                with accounts.pool.connection() as conn:
-                    n = mistakes.trim(conn)
-                if n:
-                    print(f"mistakes: {n} older than {mistakes.DAYS} days let go", flush=True)
-            except Exception as ex:
-                print(f"mistakes: not trimmed ({ex!r})", flush=True)
-        if not work_one(cutters):
-            time.sleep(3)
+    try:
+        with accounts.pool.connection() as conn:
+            n = mistakes.trim(conn)
+        if n:
+            print(f"mistakes: {n} older than {mistakes.DAYS} days let go", flush=True)
+    except Exception as ex:
+        print(f"mistakes: not trimmed ({ex!r})", flush=True)
+    cutters, t0, n = {}, time.time(), 0
+    while work_one(cutters):
+        n += 1
+    if n:
+        print(f"recordings: {n} done in {time.time() - t0:.0f} s", flush=True)
+    n = home.make_room()
+    if n:
+        print(f"recordings: the audio of {n} let go for room (home has it)", flush=True)
+    accounts.close_db()
 
 
 def report():

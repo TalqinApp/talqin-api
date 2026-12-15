@@ -22,7 +22,7 @@ One account, one phone and one browser at a time: each signed-in request of the 
 the install's random id) and its kind (X-Talqin-Platform: android, ios, web). An account's place for that kind is held
 by one device, the last to take it (POST /v1/me/device, after the reader says so on the new one); the progress kept
 here (recitations, documents, saved mistakes) answers another device 401 "device-replaced", and the app there signs
-out. A place no device holds is taken by the first that asks. The plan, the launch's gift and paying (the website
+out. A place no device holds is taken by the first that asks. The day's checking minutes (the website
 too, which is no device), and the shared recordings (given for training: older apps keep sending them) need none.
 
 Settings: TALQIN_DATABASE (PostgreSQL, like postgresql://talqin:password@db/talqin), FIREBASE_PROJECT (talqin-signin).
@@ -256,32 +256,6 @@ def device_reader(uid: str = Depends(reader), x_talqin_device: str = Header(defa
     return uid
 
 
-plan_has = None  # plans.py: f(uid, feature) -> bool
-# the documents a plan opens (bookmarks, reader: everyone); the wird's: every plan, Free too (apps before 1.3.3 ask
-# for "streaks" themselves, so a Free reader's wird stays locked there)
-LOCKED = {"plans": "memorization", "wird": "wird", "challenges": "challenges"}
-
-
-def needs(feature, always=False):
-    """The signed-in reader, when their plan has this feature: for apps from 1.3.0 on (X-Talqin-App; 403 "plan"
-    otherwise); older apps as before, until they are stopped (always: every app)."""
-    def dep(uid: str = Depends(device_reader), x_talqin_app: str = Header(default="")):
-        _lock(uid, "9" if always else x_talqin_app, feature)
-        return uid
-    return dep
-
-
-def doc_reader(kind: str, uid: str = Depends(device_reader), x_talqin_app: str = Header(default="")):
-    _lock(uid, x_talqin_app, LOCKED.get(kind))
-    return uid
-
-
-def _lock(uid, app, feature):
-    from .judge import new_enough
-    if feature and plan_has is not None and new_enough(app) and not plan_has(uid, feature):
-        raise HTTPException(403, "plan")
-
-
 class Sessions(BaseModel):
     sessions: list[dict]
 
@@ -295,7 +269,7 @@ router = APIRouter(prefix="/v1/me")
 
 
 @router.post("/sessions")
-def add_sessions(body: Sessions, uid: str = Depends(needs("statistics"))):
+def add_sessions(body: Sessions, uid: str = Depends(device_reader)):
     if len(body.sessions) > MAX_SESSIONS:
         raise HTTPException(413, f"at most {MAX_SESSIONS} at a time")
     rows = []
@@ -314,7 +288,7 @@ def add_sessions(body: Sessions, uid: str = Depends(needs("statistics"))):
 
 
 @router.get("/sessions")
-def get_sessions(after: int = 0, uid: str = Depends(needs("statistics"))):
+def get_sessions(after: int = 0, uid: str = Depends(device_reader)):
     with pool.connection() as conn:
         rows = conn.execute("select seq, data from sessions where uid = %s and seq > %s order by seq limit %s",
                             (uid, after, MAX_SESSIONS)).fetchall()
@@ -322,7 +296,7 @@ def get_sessions(after: int = 0, uid: str = Depends(needs("statistics"))):
 
 
 @router.get("/docs/{kind}")
-def get_doc(kind: str, uid: str = Depends(doc_reader)):
+def get_doc(kind: str, uid: str = Depends(device_reader)):
     if kind not in KINDS:
         raise HTTPException(404)
     with pool.connection() as conn:
@@ -331,7 +305,7 @@ def get_doc(kind: str, uid: str = Depends(doc_reader)):
 
 
 @router.put("/docs/{kind}")
-def put_doc(kind: str, body: Doc, uid: str = Depends(doc_reader)):
+def put_doc(kind: str, body: Doc, uid: str = Depends(device_reader)):
     if kind not in KINDS:
         raise HTTPException(404)
     if len(json.dumps(body.data)) > MAX_DOCS.get(kind, MAX_DOC):

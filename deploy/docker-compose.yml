@@ -15,19 +15,13 @@ services:
       TALQIN_DATABASE: postgresql://talqin:${DB_PASSWORD:?set DB_PASSWORD in deploy/.env}@db/talqin
       FIREBASE_PROJECT: ${FIREBASE_PROJECT:-talqin-signin}
       TALQIN_STAFF_TOKEN: ${TALQIN_STAFF_TOKEN:-}  # the dashboard's key to the feed and the recordings' audio
+      TALQIN_HOME_TOKEN: ${TALQIN_HOME_TOKEN:-}  # the home server's key to the recordings (home.py)
       RECORDINGS_DIR: /data/recordings
       TALQIN_LINE: line:8200  # mistake checking: the line to the judge (line.py)
       TALQIN_CHECK_APP: ${TALQIN_CHECK_APP:-1.3.0}  # older apps never check mistakes here
       TALQIN_MISTAKES: ${TALQIN_MISTAKES:-soon}  # mistake checking: open, or soon (closed; the apps say it is coming)
       MISTAKES_DIR: /data/mistakes
-      PLAN_PRICES: ${PLAN_PRICES:-basic:350,medium:750,pro:900}  # the plans (plans.py)
-      WORDS_DAY: ${WORDS_DAY:-trial:100,basic:100}
-      HOURS_WEEK: ${HOURS_WEEK:-medium:5,pro:12}
-      TRIAL_DAYS: ${TRIAL_DAYS:-7}
-      CHARGILY_MODE: ${CHARGILY_MODE:-off}  # paying for a plan (billing.py): off, test, live
-      CHARGILY_SECRET_KEY: ${CHARGILY_SECRET_KEY:-}
-      CHARGILY_TESTERS: ${CHARGILY_TESTERS:-}  # test mode: these emails may pay too (and readers given a plan)
-      BILLING_BACK: ${BILLING_BACK:-https://talqin.app/plans}
+      CHECK_MINUTES_DAY: ${CHECK_MINUTES_DAY:-60}  # mistake checking for each account, a day (plans.py)
     image: talqin-core
     volumes:
       - recordings:/data/recordings
@@ -38,13 +32,24 @@ services:
       db:
         condition: service_healthy
 
-  # the readers' shared recordings, cut at their pauses and given word times (recordings.py), one at a time
+  # the readers' shared recordings, cut at their pauses and given word times (recordings.py), one at a time: what waits,
+  # every RECORDER_EVERY seconds (the model is in memory only meanwhile)
   recorder:
     image: talqin-core
     pull_policy: never  # the api's image, built above
     restart: unless-stopped
-    command: ["nice", "-n", "10", "python", "-m", "talqin.core.recordings", "work"]
+    command:
+      - sh
+      - -c
+      - |
+        trap 'kill $$! 2>/dev/null; exit 0' TERM INT
+        while :; do
+          nice -n 10 python -m talqin.core.recordings work & wait $$!
+          sleep "$$RECORDER_EVERY" & wait $$!
+        done
     environment:
+      RECORDER_EVERY: ${RECORDER_EVERY:-900}
+      KEEP_FREE_GB: ${KEEP_FREE_GB:-8.5}  # less free: the oldest audio goes, if the home server has it (home.py)
       TALQIN_DATABASE: postgresql://talqin:${DB_PASSWORD:?set DB_PASSWORD in deploy/.env}@db/talqin
       RECORDINGS_DIR: /data/recordings
       MISTAKES_DIR: /data/mistakes  # the reports' sounds; the saved mistakes are let go each hour (mistakes.py)
@@ -88,8 +93,10 @@ services:
       - db_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "talqin"]
-      interval: 5s
-      retries: 10
+      interval: 30s  # each check costs memory in Docker's own process
+      start_period: 60s
+      start_interval: 2s  # while starting: the api waits for it
+      retries: 5
 
   caddy:
     image: caddy:2

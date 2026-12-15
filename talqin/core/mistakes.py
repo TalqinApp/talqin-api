@@ -1,12 +1,11 @@
-"""Pro's saved mistakes: each word the judge marked (a letter or its tashkeel mistaken, or unsure, with the kind it
+"""The saved mistakes: each word the judge marked (a letter or its tashkeel mistaken, or unsure, with the kind it
 may be), kept as text: the expected word, what was heard, and when. No audio is kept. Kept MISTAKES_DAYS days and at
-most MISTAKES_MAX per reader, the oldest going first; the reader can delete them all. The history stays when the plan
-ends (until its days are over), so it is there again on renewal.
+most MISTAKES_MAX per reader, the oldest going first; the reader can delete them all.
 
-  GET    /v1/me/mistakes?before=<id>   the latest 100 (before id), newest first          (Pro: mistake_stats)
+  GET    /v1/me/mistakes?before=<id>   the latest 100 (before id), newest first
   GET    /v1/me/mistakes/stats         the most mistaken words and letters, the kinds, and mistakes per 100 words
-                                       checked, week by week                             (Pro: mistake_stats)
-  DELETE /v1/me/mistakes               all of them (any plan)
+                                       checked, week by week
+  DELETE /v1/me/mistakes               all of them
 
 Settings: MISTAKES_DAYS (90), MISTAKES_MAX (5000); MISTAKES_DIR (/data/mistakes) holds only the reports' sounds now
 (reports.py).
@@ -109,12 +108,8 @@ def letters(rows):
 router = APIRouter(prefix="/v1/me/mistakes")
 
 
-def _needs(feature):
-    return accounts.needs(feature, always=True)
-
-
 @router.get("")
-def history(before: int = 0, uid: str = Depends(_needs("mistake_stats"))):
+def history(before: int = 0, uid: str = Depends(accounts.device_reader)):
     with accounts.pool.connection() as conn:
         rows = conn.execute("""select id, at, riwayah, word, verdict, expected, heard, kind from mistakes where uid = %s
                                and (%s = 0 or id < %s) order by id desc limit 100""", (uid, before, before)).fetchall()
@@ -127,7 +122,7 @@ _stats = {}  # a reader -> (when, what they had then, their statistics), in each
 
 
 @router.get("/stats")
-def stats(uid: str = Depends(_needs("mistake_stats"))):
+def stats(uid: str = Depends(accounts.device_reader)):
     """Counted again only when the reader's mistakes or words checked changed: up to 5000 words are compared letter
     by letter, not at each asking."""
     with accounts.pool.connection() as conn:

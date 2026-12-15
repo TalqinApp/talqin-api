@@ -34,10 +34,9 @@ A riwayah is named by its id: `warsh` for now (see `talqin/riwayat/`).
 ## A reader's progress: `/v1/me` (production server)
 
 Each request carries the Firebase ID token of the app's Google sign-in (`Authorization: Bearer <token>`); the server
-keeps only the account's id (uid). 401: no valid sign-in; 503: this server keeps no accounts. 403 `plan`: the
-reader's plan does not open it (for apps from 1.3.0 on: `sessions` need statistics, the `plans` document
-memorization, the `wird` document streaks; `bookmarks` are for everyone). `GET /v1/plans` (no sign-in): the plans,
-what each opens, how much, and their prices.
+keeps only the account's id (uid). 401: no valid sign-in; 503: this server keeps no accounts. Everything is open
+to every reader, free; only mistake checking is counted (an hour a day for each account). `GET /v1/plans` and
+`POST /v1/me/launch` answer the apps from when there were paid plans: none on offer, nothing to ask for.
 
 | Address | Body / answer |
 |---|---|
@@ -46,7 +45,7 @@ what each opens, how much, and their prices.
 | `GET /v1/me/docs/{kind}` | `{version, data}` (`kind`: `plans`, `wird` or `bookmarks`; version 0 and data null: none yet) |
 | `PUT /v1/me/docs/{kind}` | `{version, data}`: the next version, written only over `version` (the one read); else 409 with `detail: {version, data}`, the newer one to merge |
 | `GET /v1/me` | `{sessions, docs}`: how many recitations, which documents |
-| `GET /v1/me/plan` | The reader's plan: `{plan, ends, trial: {available, ends, days_left}, features, limits: {words_day, hours_week}, used: {words_today, hours_week}, left: {words, hours}, resets, checking_now}` (`plan`: free, trial, basic, medium, pro; null limits and left: not counted) |
+| `GET /v1/me/plan` | The reader's checking today: `{features, limits: {minutes_day}, used: {minutes_today}, left: {minutes}, resets, checking_now}` (null limits and left: no limit; its other fields are for the apps from when there were plans) |
 | `GET /v1/me/mistakes?before=ID` | Pro: `{mistakes: [{id, at, riwayah, word, verdict, expected, heard}], more}`, newest first, 100 at a time |
 | `GET /v1/me/mistakes/{id}.flac` | Pro: one mistake's clip |
 | `GET /v1/me/mistakes/stats` | Pro: `{words: [{word, count}], kinds, letters: [{letter, count}], weeks: [{week, mistakes, per_100_words}]}` |
@@ -68,7 +67,7 @@ same verdicts. Without it, float32 as before (older apps). Each `start` sets the
 | `{"type": "start", "source": "mic" \| "file", "word": w \| null, "check": true \| false, "tracker": "device", "audio": "int16", "range": [w0, w1], "near": [w0, w1]}` | A new recitation. `word`: the first word (index in the whole Quran, a basmala word too), or null to find the place. `check`: judge every word (reciting from memory); false only follows the place. `tracker`: the device follows the reciter itself (mic only, below). `audio`: the frames are 16-bit PCM (optional; float32 without it). `range`: a lesson's first and last word (optional; the production server): only they are searched, so the reciter is never taken elsewhere. `near`: the first and last word of the pages in view (optional; the production server), with `word` null: the reciter is looked for there first (from 14 sounds), elsewhere only from 25 sounds and when it fits clearly better. |
 | binary frame | Audio (float32, or 16-bit PCM after a start with `"audio": "int16"`) |
 | `{"type": "stop"}` | The end: the last phrase is judged, then `done` |
-| (in `start`, production server) `"app": "1.3.0", "auth": "<Firebase ID token>", "phone": "<id>"` | With `check`: who recites (their plan decides whether, and how much, they check) and from which app; the judge never sees them |
+| (in `start`, production server) `"app": "1.3.0", "auth": "<Firebase ID token>", "phone": "<id>"` | With `check`: who recites (an account checks so many minutes a day) and from which app; the judge never sees them |
 | `{"type": "seek", "word": w}` | The reciter is about to say word `w` (picked from the candidates, or tapped) |
 | `{"type": "place", "t": s, "w0": w, "w1": w, "found": true}` | With `tracker: device`: where the device heard the reciter (words `w0`..`w1`, at second `s` of the audio); `found` when it just found the place |
 | `{"type": "tracker", "device": false}` | With `tracker: device`: the device fell behind; the server follows from now on |
@@ -83,7 +82,7 @@ same verdicts. Without it, float32 as before (older apps). Each `start` sets the
 | `{"type": "done"}` | After `stop`, once the last phrase is out |
 | `{"type": "error", "message": "..."}` | Something went wrong in the server; the recitation goes on. `mistakes-unavailable`: `check: true` on a server without the judging model (`mistakes: false` in `GET /v1/riwayat/{id}`) |
 | `{"type": "queue", "position": n, "wait_s": s}` | Production server, `check: true`: waiting for a place at the judge (told again when the position changes). What the reader recites meanwhile is kept (up to 2 minutes) and judged once there is a place; `started` comes then |
-| `{"type": "following", "why": "..."}` | Production server: this recitation is not judged, or no longer; the client goes on following (on the device, or with a new `start` with `check: false`). `why`: `busy` (the line is long), `full` (no place now), `down` (the judge stopped answering), `limit` (the plan's words or hours are used up; `resets`: when they come back), `plan` (the reader's plan has no checking), `sign-in`, `elsewhere` (the same account began a checking recitation elsewhere: one at a time per account, the newest) |
+| `{"type": "following", "why": "..."}` | Production server: this recitation is not judged, or no longer; the client goes on following (on the device, or with a new `start` with `check: false`). `why`: `busy` (the line is long), `full` (no place now), `down` (the judge stopped answering), `limit` (the day's minutes are used up; `resets`: when they come back), `sign-in`, `elsewhere` (the same account began a checking recitation elsewhere: one at a time per account, the newest) |
 
 Following only (`check: false`), the words of a piece all have `v: ok`.
 

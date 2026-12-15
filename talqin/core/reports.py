@@ -1,4 +1,4 @@
-"""What readers report about a verdict (Medium and Pro): a word they think was judged wrong (a mistake that was none, or
+"""What readers report about a verdict: a word they think was judged wrong (a mistake that was none, or
 a mistake judged correct), why (from a list), its audio, and everything the judge said of it (expected, heard,
 confidence, the correct ways, why), so the team can listen and see. Once per word: a recitation's word (its
 recitation and word), or a saved mistake.
@@ -81,7 +81,7 @@ router = APIRouter()
 
 @router.post("/v1/me/reports")
 async def report(data: str = Form(...), audio: UploadFile | None = File(None),
-                 uid: str = Depends(accounts.needs("voice_session", always=True))):
+                 uid: str = Depends(accounts.device_reader)):
     sound = await audio.read(MAX_AUDIO + 1) if audio is not None else None
     return await asyncio.to_thread(keep, uid, data, sound)  # the database and the file in a thread
 

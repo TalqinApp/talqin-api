@@ -123,9 +123,9 @@ def setup(monkeypatch):
         b.run(b.stop())
 
 
-def start(plan="pro", who="t1", **test):
+def start(who="t1", **test):
     return {"type": "start", "source": "mic", "word": 10, "check": True, "tracker": "device", "audio": "int16",
-            "app": "1.3.0", "test": {"key": KEY, "who": who, "plan": plan, **test}}
+            "app": "1.3.0", "test": {"key": KEY, "who": who, **test}}
 
 
 def until(ws, kind):
@@ -159,17 +159,17 @@ def test_a_recitation_judged(setup):
 def test_waiting_in_line_keeps_what_was_said(setup):
     b, client, _ = setup(places=1, kept=0, overflow_after=10, trial_wait=10)
     with client.websocket_connect("/v1/riwayat/warsh/recite") as a:
-        a.send_text(json.dumps(start("pro")))
+        a.send_text(json.dumps(start()))
         assert a.receive_json()["type"] == "started"
         with client.websocket_connect("/v1/riwayat/warsh/recite") as t:
-            t.send_text(json.dumps(start("trial", who="t2")))
+            t.send_text(json.dumps(start("t2", rank=2)))
             q = t.receive_json()
             assert q["type"] == "queue" and q["position"] == 1
             for _ in range(25):
                 t.send_bytes(SECOND[:3200])
             t.send_text(json.dumps({"type": "seek", "word": 12}))
             a.send_text(json.dumps({"type": "stop"}))
-            until(a, "done")  # a's place comes free: the trial's turn
+            until(a, "done")  # a's place comes free: the other's turn
             assert t.receive_json()["type"] == "started"
             t.send_bytes(SECOND[:16000])
             t.send_text(json.dumps({"type": "stop"}))
@@ -182,28 +182,17 @@ def test_waiting_in_line_keeps_what_was_said(setup):
 def test_full_when_no_place_comes(setup):
     b, client, _ = setup(places=1, kept=0, overflow_after=0.3)
     with client.websocket_connect("/v1/riwayat/warsh/recite") as a:
-        a.send_text(json.dumps(start("pro")))
+        a.send_text(json.dumps(start()))
         assert a.receive_json()["type"] == "started"
         with client.websocket_connect("/v1/riwayat/warsh/recite") as p:
-            p.send_text(json.dumps(start("medium", who="t2")))
+            p.send_text(json.dumps(start("t2")))
             assert until(p, "following")[-1] == {"type": "following", "why": "full"}
 
 
-def test_the_plans_words_run_out(setup):
+def test_the_days_minutes_run_out(setup):
     b, client, _ = setup()
     with client.websocket_connect("/v1/riwayat/warsh/recite") as ws:
-        ws.send_text(json.dumps(start("basic", words=3)))
-        assert ws.receive_json()["type"] == "started"
-        for _ in range(3):
-            ws.send_bytes(SECOND)
-        seen = until(ws, "following")
-    assert [m["type"] for m in seen] == ["piece", "piece", "following"] and seen[-1]["why"] == "limit"
-
-
-def test_the_plans_hours_run_out(setup):
-    b, client, _ = setup()
-    with client.websocket_connect("/v1/riwayat/warsh/recite") as ws:
-        ws.send_text(json.dumps(start("medium", seconds=1.5)))
+        ws.send_text(json.dumps(start(seconds=1.5)))
         assert ws.receive_json()["type"] == "started"
         for _ in range(20):
             ws.send_bytes(SECOND[:3200])
@@ -219,13 +208,13 @@ def test_the_judge_goes_away(setup):
         assert ws.receive_json() == {"type": "following", "why": "down"}
 
 
-def test_old_apps_and_readers_without_a_plan(setup):
+def test_old_apps_and_readers_without_a_sign_in(setup):
     b, client, inboxes = setup()
     with client.websocket_connect("/v1/riwayat/warsh/recite") as ws:
         old = {"type": "start", "word": 3, "check": True}  # 1.2.0: as before, the follow session answers it
         ws.send_text(json.dumps(old))
         ws.send_text(json.dumps({"type": "start", "word": 3, "check": True, "app": "1.3.0"}))
-        assert ws.receive_json() == {"type": "following", "why": "plan"}
+        assert ws.receive_json() == {"type": "following", "why": "sign-in"}
     got = []
     while not inboxes[0].empty():
         got.append(inboxes[0].get())
@@ -266,20 +255,19 @@ def test_versions():
     assert not judge.new_enough("beta")
 
 
-def test_pros_mistakes_are_kept(setup, monkeypatch):
+def test_the_mistakes_are_kept(setup, monkeypatch):
     b, client, _ = setup()
     kept = []
     monkeypatch.setattr(mistakes, "save", lambda uid, riwayah, items: kept.extend((uid, riwayah, *i) for i in items))
     audio = (np.arange(2 * 16000) % 30000).astype("<i2").tobytes()  # each sample says where it is
-    for plan in ("medium", "pro"):
-        with client.websocket_connect("/v1/riwayat/warsh/recite") as ws:
-            ws.send_text(json.dumps(start(plan)))
-            assert ws.receive_json()["type"] == "started"
-            for i in range(0, len(audio), 3200):
-                ws.send_bytes(audio[i:i + 3200])
-            ws.send_text(json.dumps({"type": "stop"}))
-            until(ws, "done")
-    assert [(k[0], k[1], k[2], k[3]) for k in kept] == [("test:t1", "warsh", 6, "letter")] * 2  # Pro only
+    with client.websocket_connect("/v1/riwayat/warsh/recite") as ws:
+        ws.send_text(json.dumps(start()))
+        assert ws.receive_json()["type"] == "started"
+        for i in range(0, len(audio), 3200):
+            ws.send_bytes(audio[i:i + 3200])
+        ws.send_text(json.dumps({"type": "stop"}))
+        until(ws, "done")
+    assert [(k[0], k[1], k[2], k[3]) for k in kept] == [("test:t1", "warsh", 6, "letter")] * 2
     assert all(len(k) == 7 for k in kept)  # as text: word, verdict, expected, heard, kind (no audio)
 
 
@@ -288,7 +276,7 @@ def test_what_was_used_is_kept_when_the_app_goes_at_once(setup, monkeypatch):
     used = []
 
     async def reader(start):
-        return judge.Who("u1", "basic", left_words=3, spent=lambda w, s: used.append((w, s)))
+        return judge.Who("u1", left_s=3, spent=lambda w, s: used.append((w, s)))
 
     monkeypatch.setattr(judge, "may_check", reader)
     with client:  # the server's loop goes on after the app's socket (as uvicorn's does)
