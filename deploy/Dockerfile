@@ -19,6 +19,7 @@ COPY talqin talqin
 COPY data data
 
 ENV STREAM_MODEL_DIR=/app/models/talqin_stream_v1_1 \
+    STREAM_MODEL_URL=${STREAM_MODEL_URL} \
     PYTHONUNBUFFERED=1 \
     WORKERS=4
 EXPOSE 8000

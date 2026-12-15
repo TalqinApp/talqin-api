@@ -1,11 +1,14 @@
 """Limits that keep one client from taking the server from the others: the size of a request (refused before it is
 read), requests a second from one internet address, recitations open at once (per worker, and from one address),
-audio sent faster than it is recited, recordings sent at once, and the free disk space left before a file is kept.
+audio sent faster than it is recited, recordings sent at once, downloads of the model, and the free disk space left
+before a file is kept. And the staff's routes, only for the addresses they are used from.
 
 Settings: TALQIN_MAX_SOCKETS (60 recitations open at once in a worker), TALQIN_MAX_SOCKETS_ADDRESS (10 from one
 address, in a worker), TALQIN_RATE (50 requests a second from one address, in a worker) and TALQIN_RATE_BURST (600 at
 once before that), TALQIN_MAX_UPLOADS (16 recordings coming in at once in a worker) and TALQIN_MAX_UPLOADS_ADDRESS (6
-from one address, in a worker), MIN_FREE_GB (5: below it, no new recording, report or clip is kept).
+from one address, in a worker), TALQIN_MAX_DOWNLOADS (40 downloads of the model in an hour, in a worker) and
+TALQIN_MAX_DOWNLOADS_ADDRESS (5 to one address), TALQIN_STAFF_FROM (the addresses the staff's routes answer, separated
+by commas; none: any, with the key), MIN_FREE_GB (5: below it, no new recording, report or clip is kept).
 """
 import os
 import shutil
@@ -21,6 +24,9 @@ MAX_SOCKETS = int(os.environ.get("TALQIN_MAX_SOCKETS", "60"))
 MAX_SOCKETS_ADDRESS = int(os.environ.get("TALQIN_MAX_SOCKETS_ADDRESS", "10"))
 MAX_UPLOADS = int(os.environ.get("TALQIN_MAX_UPLOADS", "16"))
 MAX_UPLOADS_ADDRESS = int(os.environ.get("TALQIN_MAX_UPLOADS_ADDRESS", "6"))
+MAX_DOWNLOADS = int(os.environ.get("TALQIN_MAX_DOWNLOADS", "40"))
+MAX_DOWNLOADS_ADDRESS = int(os.environ.get("TALQIN_MAX_DOWNLOADS_ADDRESS", "5"))
+STAFF_FROM = {a.strip() for a in os.environ.get("TALQIN_STAFF_FROM", "").split(",") if a.strip()}
 BIG = 10 * MB  # a path that takes more than this takes recordings: so many at once (Uploads)
 MIN_FREE = float(os.environ.get("MIN_FREE_GB", "5")) * 1e9
 
@@ -145,6 +151,38 @@ class Rate:
             await send({"type": "websocket.close", "code": 1013})
             return
         await refuse(send, 429, b'{"detail":"too many requests: slower"}')
+
+
+class StaffOnly:
+    """The staff's routes answer only these addresses (TALQIN_STAFF_FROM: where the dashboard runs); to any other they
+    are not there (404), whatever key it has: a key that leaked opens nothing from elsewhere."""
+
+    def __init__(self, app, addresses=None):
+        self.app, self.addresses = app, STAFF_FROM if addresses is None else addresses
+
+    async def __call__(self, scope, receive, send):
+        if (self.addresses and scope["type"] == "http" and scope["path"].startswith("/v1/staff")
+                and address_of(scope) not in self.addresses):
+            return await refuse(send, 404, b'{"detail":"Not Found"}')
+        await self.app(scope, receive, send)
+
+
+class Downloads:
+    """The model's downloads in the last hour, in this worker: at most [most], and [per_address] to one address. The
+    apps take it from Hugging Face and come here only when they cannot: more than that is sent there (app.py)."""
+
+    def __init__(self, most=None, per_address=None, clock=time.monotonic):
+        self.most = MAX_DOWNLOADS if most is None else most
+        self.per_address = MAX_DOWNLOADS_ADDRESS if per_address is None else per_address
+        self.clock, self.given = clock, []  # [(when, address)], the oldest first
+
+    def take(self, addr):
+        now = self.clock()
+        self.given = [(t, a) for t, a in self.given if now - t < 3600]
+        if len(self.given) >= self.most or sum(a == addr for _, a in self.given) >= self.per_address:
+            return False
+        self.given.append((now, addr))
+        return True
 
 
 async def refuse(send, status, body):

@@ -33,7 +33,7 @@ import psycopg
 from fastapi import FastAPI, Header, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from .. import config
 from ..riwayat import served
@@ -41,6 +41,8 @@ from ..stream import StreamModel
 from ..web import AUDIO, allowed, packed, send_packed
 from . import accounts, devices, email_rules, home, judge, limits, mistakes, plans, recordings, reports, staff, tafsir
 
+# Where the model is public (Hugging Face), the same files: downloads past the limit are sent there (limits.Downloads)
+MODEL_URL = os.environ.get("STREAM_MODEL_URL", "").rstrip("/")
 FILES = "/v1/files/"  # the streaming model's files: never compressed, cached for good
 WEBSITE = os.environ.get("TALQIN_WEBSITE", "https://talqin.app")
 MIN_APP = os.environ.get("TALQIN_MIN_APP", "0.2.0")  # older apps are asked to update
@@ -143,7 +145,8 @@ def create_app():
         return JSONResponse({"detail": "not something the server can keep"}, status_code=422)
 
     app.add_middleware(limits.BodyLimit, rules=BODIES)  # before anything reads the body
-    app.add_middleware(limits.Rate)  # the outermost: an address asking too fast is answered before anything else
+    app.add_middleware(limits.Rate)  # an address asking too fast is answered before anything else
+    app.add_middleware(limits.StaffOnly)  # the outermost: the staff's routes are not there for other addresses
 
     @app.get("/v1/config")
     def app_config():
@@ -166,11 +169,17 @@ def create_app():
     def sounds(rid: str, request: Request):
         return send_packed(request, core(rid).answers["sounds"])
 
+    downloads = limits.Downloads()  # this worker's, in the last hour
+
     @app.get("/v1/files/stream/{version}/{name}")
-    def stream_file(version: str, name: str):
+    def stream_file(version: str, name: str, request: Request):
         for c in cores.values():
             path = c.stream.file(version, name)
             if path is not None:
+                if name.endswith(".onnx") and not downloads.take(limits.address(request.headers, request.client)):
+                    if MODEL_URL:
+                        return RedirectResponse(f"{MODEL_URL}/{name}", 302)
+                    raise HTTPException(429, "too many downloads: later")
                 return FileResponse(path, media_type="application/octet-stream" if name.endswith(".onnx") else "text/plain")
         raise HTTPException(404)
 

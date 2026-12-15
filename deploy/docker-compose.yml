@@ -15,6 +15,7 @@ services:
       TALQIN_DATABASE: postgresql://talqin:${DB_PASSWORD:?set DB_PASSWORD in deploy/.env}@db/talqin
       FIREBASE_PROJECT: ${FIREBASE_PROJECT:-talqin-signin}
       TALQIN_STAFF_TOKEN: ${TALQIN_STAFF_TOKEN:-}  # the dashboard's key to the feed and the recordings' audio
+      TALQIN_STAFF_FROM: ${TALQIN_STAFF_FROM:-}  # the addresses the staff's routes answer (the dashboard's); none: any
       TALQIN_HOME_TOKEN: ${TALQIN_HOME_TOKEN:-}  # the home server's key to the recordings (home.py)
       RECORDINGS_DIR: /data/recordings
       TALQIN_LINE: line:8200  # mistake checking: the line to the judge (line.py)
@@ -48,7 +49,7 @@ services:
           sleep "$$RECORDER_EVERY" & wait $$!
         done
     environment:
-      RECORDER_EVERY: ${RECORDER_EVERY:-900}
+      RECORDER_EVERY: ${RECORDER_EVERY:-600}
       TALQIN_DATABASE: postgresql://talqin:${DB_PASSWORD:?set DB_PASSWORD in deploy/.env}@db/talqin
       RECORDINGS_DIR: /data/recordings
       MISTAKES_DIR: /data/mistakes  # the reports' sounds; the saved mistakes are let go each hour (mistakes.py)

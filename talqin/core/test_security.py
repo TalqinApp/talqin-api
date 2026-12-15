@@ -11,6 +11,7 @@ import json
 import re
 import time
 import wave
+from types import SimpleNamespace
 
 import jwt
 import pytest
@@ -473,6 +474,48 @@ def test_requests_without_end_from_one_address(monkeypatch):
         assert (await ask())[0]["status"] == 429
 
     asyncio.run(go())
+
+
+def test_the_staffs_routes_only_for_their_addresses(api):
+    key = {"Authorization": "Bearer staff-key"}
+    guarded = limits.StaffOnly(api.app, {"203.0.113.5"})
+    client = TestClient(guarded)
+    assert client.get("/v1/staff/feed", headers={**key, "X-Real-IP": "203.0.113.5"}).status_code == 200
+    assert client.get("/v1/staff/feed", headers={"X-Real-IP": "203.0.113.5"}).status_code == 401  # the key still needed
+    for path in ("/v1/staff/feed", "/v1/staff/readers", "/v1/staff/audio/x/0.flac"):  # the right key, from elsewhere
+        r = client.get(path, headers={**key, "X-Real-IP": "198.51.100.7"})
+        assert (r.status_code, r.json()) == (404, {"detail": "Not Found"})
+    assert client.get("/v1/config", headers={"X-Real-IP": "198.51.100.7"}).status_code == 200  # the rest: for all
+    anywhere = TestClient(limits.StaffOnly(api.app, set()))  # none said: any address, with the key
+    assert anywhere.get("/v1/staff/feed", headers=key).status_code == 200
+
+
+def test_the_models_downloads_are_counted():
+    t = [0.0]
+    d = limits.Downloads(most=5, per_address=2, clock=lambda: t[0])
+    assert [d.take("a"), d.take("a"), d.take("a")] == [True, True, False]
+    assert [d.take("b"), d.take("b"), d.take("c"), d.take("d")] == [True, True, True, False]  # everyone's: five
+    t[0] = 3601
+    assert d.take("a")
+
+
+def test_the_model_past_the_limit_comes_from_where_it_is_public(monkeypatch, tmp_path):
+    for name in ("model.int8.onnx", "tokens.txt"):
+        (tmp_path / name).write_text(name)
+    stream = SimpleNamespace(file=lambda version, name: tmp_path / name if version == "v1" else None)
+    monkeypatch.setitem(core_app.cores, "warsh", SimpleNamespace(stream=stream))
+    monkeypatch.setattr(limits, "MAX_DOWNLOADS_ADDRESS", 1)
+    monkeypatch.setattr(core_app, "MODEL_URL", "https://models.example/v1")
+    api = TestClient(core_app.create_app())  # its sign-ins and database are not needed here
+    model = "/v1/files/stream/v1/model.int8.onnx"
+    assert api.get(model).status_code == 200
+    r = api.get(model, follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (302, "https://models.example/v1/model.int8.onnx")
+    assert r.headers["cache-control"] == "no-cache"  # asked here again the next time
+    assert api.get(model, headers={"X-Real-IP": "203.0.113.9"}).status_code == 200  # another address
+    monkeypatch.setattr(core_app, "MODEL_URL", "")
+    assert api.get(model).status_code == 429
+    assert api.get("/v1/files/stream/v1/tokens.txt").status_code == 200  # a few bytes: not counted
 
 
 def test_the_judges_own_words_stay_inside(setup):
