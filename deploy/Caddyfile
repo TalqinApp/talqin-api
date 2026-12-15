@@ -1,4 +1,7 @@
 # HTTPS for the API (a certificate from Let's Encrypt, renewed by Caddy itself); WebSockets pass through as they are.
+# X-Real-IP is written over whatever the client says: the limits for each address (talqin/core/limits.py) go by it.
 core.talqin.app {
-	reverse_proxy api:8000
+	reverse_proxy api:8000 {
+		header_up X-Real-IP {remote_host}
+	}
 }

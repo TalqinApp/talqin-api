@@ -39,7 +39,6 @@ GUEST_SECONDS_HOUR (7200: the audio all guests send in an hour), MIN_FREE_GB (li
 import hmac
 import io
 import json
-import math
 import os
 import re
 import shutil
@@ -175,6 +174,21 @@ def wav_pcm(data):
         raise ValueError(f"not a WAV file: {e}") from e
 
 
+def wav_seconds(file):
+    """The seconds of a 16 kHz mono 16-bit WAV file; ValueError for anything else."""
+    file.seek(0)
+    try:
+        with wave.open(file, "rb") as w:
+            if (w.getnchannels(), w.getsampwidth(), w.getframerate()) != (1, 2, SR):
+                raise ValueError("16 kHz mono 16-bit WAV only")
+            n = 0
+            while frames := w.readframes(1 << 16):
+                n += len(frames) // 2
+            return n / SR
+    except (wave.Error, EOFError) as e:
+        raise ValueError(f"not a WAV file: {e}") from e
+
+
 def check_meta(meta, seconds):
     """What the app says about the audio, checked (422 when wrong)."""
     def bad(why):
@@ -184,15 +198,15 @@ def check_meta(meta, seconds):
         bad("no pieces")
     if len(meta["pieces"]) > MAX_PIECES:
         bad("too many pieces")
-    if meta.get("riwayah") not in {r.id for r in served()}:
+    if meta.get("riwayah") not in [r.id for r in served()]:  # a list: it may be anything, an object too
         bad("no such riwayah here")
     for p in meta["pieces"]:
         if not isinstance(p, dict):
             bad("a piece is not an object")
         t0, t1 = p.get("t0"), p.get("t1")
-        if not all(isinstance(t, (int, float)) and math.isfinite(t) for t in (t0, t1)) or not 0 <= t0 <= t1 <= seconds + 1:
+        if not all(isinstance(t, (int, float)) and abs(t) < 1e9 for t in (t0, t1)) or not 0 <= t0 <= t1 <= seconds + 1:
             bad("a piece's times are not in the audio")
-        if any(p.get(k) is not None and (not isinstance(p[k], int) or p[k] < 0) for k in ("w0", "w1")):
+        if any(p.get(k) is not None and (not isinstance(p[k], int) or not 0 <= p[k] < 1_000_000) for k in ("w0", "w1")):
             bad("a piece's words are not word numbers")
     screen, context = meta.get("screen"), meta.get("context")
     if screen is not None and not (isinstance(screen, str) and SCREEN.match(screen)):
@@ -201,6 +215,33 @@ def check_meta(meta, seconds):
             isinstance(k, str) and len(k) <= 20 and isinstance(v, (str, int, float, bool)) and len(str(v)) <= 40
             for k, v in context.items())):
         bad("context: a few short values")
+
+
+def _read(rid, meta, file):
+    """The audio, checked and put with those that wait to be cut: its meta and its seconds. A little at a time: whole in
+    memory, 40 of the longest at once took a worker to 1.4 GB, with the server's 2 GB for everything."""
+    if file.seek(0, os.SEEK_END) > MAX_BYTES:
+        raise HTTPException(413, f"at most {MAX_SECONDS // 60} minutes a part")
+    try:
+        seconds = wav_seconds(file)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    try:
+        m = json.loads(meta)
+        json.dumps(m, allow_nan=False)  # numbers the database's JSON has no word for (1e999) are not JSON here
+    except ValueError:
+        raise HTTPException(422, "meta is not JSON")
+    if "\x00" in meta or "\\u0000" in meta:  # nor can it keep this character
+        raise HTTPException(422, "meta is not JSON")
+    check_meta(m, seconds)
+    path = incoming(rid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.part")
+    file.seek(0)
+    with open(tmp, "wb") as out:
+        shutil.copyfileobj(file, out, 1 << 18)
+    tmp.replace(path)
+    return m, seconds
 
 
 def _keep(rid, meta, audio, uid, device, check=None):
@@ -219,29 +260,11 @@ def _keep(rid, meta, audio, uid, device, check=None):
     if len(meta) > MAX_META:  # kept in the database, the feed and the dashboard: not megabytes of anything
         raise HTTPException(413, "the meta is too big")
     limits.need_room(DIR)
-    data = audio.file.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise HTTPException(413, f"at most {MAX_SECONDS // 60} minutes a part")
-    try:
-        seconds = len(wav_pcm(data)) / SR
-    except ValueError as e:
-        raise HTTPException(422, str(e))
-    try:
-        m = json.loads(meta)
-        json.dumps(m, allow_nan=False)  # numbers the database's JSON has no word for (1e999) are not JSON here
-    except ValueError:
-        raise HTTPException(422, "meta is not JSON")
-    if "\x00" in meta or "\\u0000" in meta:  # nor can it keep this character
-        raise HTTPException(422, "meta is not JSON")
-    check_meta(m, seconds)
+    m, seconds = _read(rid, meta, audio.file)
     publish = m.get("publish") is True
     if uid and isinstance(m.get("device"), str) and DEVICE.match(m["device"]):
         device = m["device"]  # a reader's install, for the statistics
     path = incoming(rid)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f".{os.getpid()}.part")
-    tmp.write_bytes(data)
-    tmp.replace(path)
     try:
         with accounts.pool.connection() as conn:
             conn.execute("""insert into recordings (id, uid, device, guest, publish, seconds, meta)

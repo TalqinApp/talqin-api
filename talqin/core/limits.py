@@ -1,10 +1,11 @@
 """Limits that keep one client from taking the server from the others: the size of a request (refused before it is
 read), requests a second from one internet address, recitations open at once (per worker, and from one address),
-audio sent faster than it is recited, and the free disk space left before a file is kept.
+audio sent faster than it is recited, recordings sent at once, and the free disk space left before a file is kept.
 
 Settings: TALQIN_MAX_SOCKETS (60 recitations open at once in a worker), TALQIN_MAX_SOCKETS_ADDRESS (10 from one
 address, in a worker), TALQIN_RATE (50 requests a second from one address, in a worker) and TALQIN_RATE_BURST (600 at
-once before that), MIN_FREE_GB (5: below it, no new recording, report or clip is kept).
+once before that), TALQIN_MAX_UPLOADS (16 recordings coming in at once in a worker) and TALQIN_MAX_UPLOADS_ADDRESS (6
+from one address, in a worker), MIN_FREE_GB (5: below it, no new recording, report or clip is kept).
 """
 import os
 import shutil
@@ -18,6 +19,9 @@ RATE = float(os.environ.get("TALQIN_RATE", "50"))  # requests a second from one 
 RATE_BURST = float(os.environ.get("TALQIN_RATE_BURST", "600"))  # ...after this many at once
 MAX_SOCKETS = int(os.environ.get("TALQIN_MAX_SOCKETS", "60"))
 MAX_SOCKETS_ADDRESS = int(os.environ.get("TALQIN_MAX_SOCKETS_ADDRESS", "10"))
+MAX_UPLOADS = int(os.environ.get("TALQIN_MAX_UPLOADS", "16"))
+MAX_UPLOADS_ADDRESS = int(os.environ.get("TALQIN_MAX_UPLOADS_ADDRESS", "6"))
+BIG = 10 * MB  # a path that takes more than this takes recordings: so many at once (Uploads)
 MIN_FREE = float(os.environ.get("MIN_FREE_GB", "5")) * 1e9
 
 
@@ -27,12 +31,20 @@ def address(headers, client):
     return headers.get("x-real-ip") or (client.host if client else "")
 
 
+def address_of(scope):
+    """The same, from a request not read yet."""
+    real = dict(scope.get("headers") or []).get(b"x-real-ip")
+    return real.decode("latin-1") if real else (scope.get("client") or ("",))[0]
+
+
 class BodyLimit:
     """Requests bigger than their path's limit are refused (413): before they are read when they say their length,
-    else as soon as they go over. rules: [(method, compiled pattern of the path, bytes)]; others: default."""
+    else as soon as they go over. rules: [(method, compiled pattern of the path, bytes)]; others: default. And only so
+    many big ones (recordings) at once: more are told to come later (503, the app sends them again), before they are read."""
 
-    def __init__(self, app, rules=(), default=2 * MB):
+    def __init__(self, app, rules=(), default=2 * MB, uploads=None):
         self.app, self.rules, self.default = app, rules, default
+        self.uploads = uploads or Sockets(MAX_UPLOADS, MAX_UPLOADS_ADDRESS)
 
     def limit(self, method, path):
         for m, pattern, n in self.rules:
@@ -52,6 +64,17 @@ class BodyLimit:
                 too_big = True
             if too_big:
                 return await refuse(send, 413, b'{"detail":"too big"}')
+        if most <= BIG:
+            return await self.counted(scope, receive, send, most)
+        addr = address_of(scope)
+        if not self.uploads.take(addr):
+            return await refuse(send, 503, b'{"detail":"busy: later"}')
+        try:
+            await self.counted(scope, receive, send, most)
+        finally:
+            self.uploads.give_back(addr)
+
+    async def counted(self, scope, receive, send, most):
         seen, over, started = 0, False, False
 
         async def counted():  # past the limit: for the app, the client went away; the answer is ours (413)
@@ -115,9 +138,7 @@ class Rate:
         path = scope.get("path", "")
         if scope["type"] not in ("http", "websocket") or path.startswith("/v1/staff/") or path == "/health":
             return await self.app(scope, receive, send)
-        real = dict(scope.get("headers") or []).get(b"x-real-ip")
-        addr = real.decode("latin-1") if real else (scope.get("client") or ("",))[0]
-        if self.allow(addr):
+        if self.allow(address_of(scope)):
             return await self.app(scope, receive, send)
         if scope["type"] == "websocket":
             await receive()  # its websocket.connect
@@ -134,7 +155,8 @@ async def refuse(send, status, body):
 
 
 class Sockets:
-    """The recitations (WebSockets) open at once in this worker: at most [most], and [per_address] from one address."""
+    """The recitations (WebSockets) open at once in this worker: at most [most], and [per_address] from one address.
+    The recordings coming in are counted the same way (BodyLimit)."""
 
     def __init__(self, most=None, per_address=None):
         self.most = MAX_SOCKETS if most is None else most

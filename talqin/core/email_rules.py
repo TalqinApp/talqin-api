@@ -50,11 +50,17 @@ def with_password(claims):
     return isinstance(fb, dict) and fb.get("sign_in_provider") == "password"
 
 
+PROVIDERS = ("google.com", "password")  # the ways to sign in the apps have
+
+
 def refusal(claims):
     """None for a sign-in Talqin takes; for an email-and-password one that it does not take yet, why:
-    "email-provider" (not a known provider's address), "email-verify" (not confirmed yet)."""
+    "email-provider" (not a known provider's address), "email-verify" (not confirmed yet). A way to sign in that the apps
+    do not have (with no name, by phone), were it opened one day by mistake in Firebase, is not taken either."""
     if not with_password(claims):
-        return None
+        fb = claims.get("firebase")
+        way = fb.get("sign_in_provider") if isinstance(fb, dict) else None
+        return None if way is None or way in PROVIDERS else "email-provider"
     email = claims.get("email")
     if not isinstance(email, str) or "@" not in email or domain_of(email) not in DOMAINS:
         return "email-provider"

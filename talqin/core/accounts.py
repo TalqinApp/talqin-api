@@ -41,7 +41,7 @@ import time
 import jwt
 from fastapi import APIRouter, Depends, Header, HTTPException
 
-from . import email_rules
+from . import email_rules, limits
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel
@@ -52,7 +52,8 @@ GOOGLE_KEYS = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@sy
 KINDS = {"plans", "wird", "bookmarks", "reader", "challenges"}
 MAX_SESSIONS = 1000  # in one request
 MAX_SESSION = 8192  # bytes of one recitation's JSON (the biggest kept: 648)
-MAX_KEPT = 200_000  # recitations kept for one reader
+MAX_KEPT = 50_000  # recitations kept for one reader (10 a day for 13 years)
+DISK = os.environ.get("RECORDINGS_DIR", "/data/recordings")  # on the same disk as the database
 MAX_DOC = 2_000_000  # bytes of a document's JSON
 MAX_DOCS = {"reader": 4096, "challenges": 300_000}  # ...smaller for these (a few choices; the games' records)
 UID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")  # an account id (Firebase's: 28 letters and digits); it names folders
@@ -280,6 +281,7 @@ def add_sessions(body: Sessions, uid: str = Depends(device_reader)):
         if len(json.dumps(s)) > MAX_SESSION:
             raise HTTPException(422, "a recitation too big")
         rows.append((uid, sid, Jsonb(s)))
+    limits.need_room(DISK)  # the disk nearly full: the database must never be the one to fill it
     with pool.connection() as conn, conn.cursor() as cur:
         if cur.execute("select count(*) from sessions where uid = %s", (uid,)).fetchone()[0] + len(rows) > MAX_KEPT:
             raise HTTPException(413, "too many recitations kept")

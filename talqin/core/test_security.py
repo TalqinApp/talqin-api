@@ -568,3 +568,63 @@ def test_the_judge_answers_only_core_and_itself():
     assert opened.get("/v1/health").json() == {"ok": True}
     with opened.websocket_connect("/ws") as w:
         assert w.receive_text() == "hi"
+
+
+def test_recordings_at_once(api):
+    """40 of the longest at once took a worker to 1.4 GB: so many come in at once, refused before they are read (503:
+    the app sends them again), and their places are given back."""
+    import asyncio
+
+    most, answers, hold = 24 * limits.MB, [], asyncio.Event()
+
+    async def app(scope, receive, send):
+        await hold.wait()
+        await limits.refuse(send, 200, b"{}")
+
+    gate = limits.BodyLimit(app, rules=[("PUT", re.compile("^/big$"), most)],
+                            uploads=limits.Sockets(3, 2))
+
+    async def ask(addr, path="/big"):
+        out = []
+
+        async def send(m):
+            out.append(m)
+
+        await gate({"type": "http", "method": "PUT", "path": path, "headers": [(b"x-real-ip", addr)]}, None, send)
+        return out[0]["status"]
+
+    async def go():
+        a = [asyncio.ensure_future(ask(x)) for x in (b"1", b"1", b"1", b"2", b"3")]
+        small = asyncio.ensure_future(ask(b"1", "/small"))  # other requests are not counted
+        await asyncio.sleep(0.05)
+        done = [t.done() for t in a]
+        hold.set()
+        answers.extend(await asyncio.gather(*a))
+        assert await small == 200
+        assert done == [False, False, True, False, True]  # the refused ones at once
+        assert await ask(b"1") == 200  # the places given back
+
+    asyncio.run(go())
+    assert answers == [200, 200, 503, 200, 503]  # the third of one address, and the fourth of all
+
+
+def test_a_meta_of_odd_kinds_is_refused_not_an_error(api):
+    for odd in ({"riwayah": {}, "pieces": []}, {"riwayah": "warsh", "pieces": [{"t0": 0, "t1": 10 ** 400}]},
+                {"riwayah": "warsh", "pieces": [{"t0": 0, "t1": 1, "w0": 10 ** 30, "w1": 2}]}):
+        r = api.put(f"/v1/devices/{'b' * 32}/recordings/{rid(700)}", headers={"x-real-ip": "198.51.100.77"},
+                    data={"meta": json.dumps(odd)}, files={"audio": ("r.wav", wav(1.0), "audio/wav")})
+        assert r.status_code == 422
+    assert put(api, rid(700), device="b" * 32, address="198.51.100.77").status_code == 200
+
+
+def test_only_the_apps_ways_to_sign_in():
+    from . import email_rules
+    assert email_rules.refusal({"firebase": {"sign_in_provider": "google.com"}}) is None
+    for way in ("anonymous", "phone", "custom"):
+        assert email_rules.refusal({"firebase": {"sign_in_provider": way}}) == "email-provider"
+
+
+def test_recitations_not_kept_with_the_disk_nearly_full(api, monkeypatch):
+    monkeypatch.setattr(limits, "disk_ok", lambda path: False)
+    body = {"sessions": [{"id": "full-1", "s": 10}]}
+    assert api.post("/v1/me/sessions", headers=as_("a"), json=body).status_code == 503
