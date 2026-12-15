@@ -4,9 +4,11 @@
 phone follows its reciter itself), and each signed-in reader's progress (statistics, daily wird, memorization plans)
 in PostgreSQL (`talqin/core/accounts.py`). No GPU, no big model, no PyTorch.
 
-Checking mistakes is relayed to the judging server (`talqin/api`, on a GPU at home: `deploy/private/README.md`), through
-the waiting line (the `line` service); each account has an hour a day (`CHECK_MINUTES_DAY`), and the staff give a
-reader more with `deploy/private/staff.sh`.
+Checking mistakes is relayed to the judging server (`talqin/api`, on a GPU, at `JUDGE_URL`), through the waiting line
+(the `line` service); each account has an hour a day (`CHECK_MINUTES_DAY`). Keep the judging server off the internet (a
+private tunnel, like WireGuard): it answers whoever reaches it, unless `JUDGE_ALLOW` names the addresses it may answer.
+
+`core.talqin.app` below is ours: put your own address in `Caddyfile` and `.env`.
 
 It runs in Docker: the same Python and packages everywhere, restarted by itself if it stops, HTTPS by Caddy
 (a Let's Encrypt certificate, renewed by itself), and an update is one command.

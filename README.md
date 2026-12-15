@@ -2,8 +2,6 @@
 
 AI Quran recitation recognition and mistake detection: the engine and the API that the Talqin web page and app talk to.
 
-التعرّف على تلاوة القرآن الكريم: تتبّع التلاوة مباشرةً، ومعرفة الآية من التلاوة، وكشف الأخطاء في الكلمات والحروف والتشكيل. برواية ورش عن نافع (طريق الأزرق) حاليًا، وروايات أخرى لاحقًا.
-
 It runs the Talqin models and adds what is needed around them: pause detection, finding the place in the Quran, the mistake checker, and the API. The riwayah is a setting (`talqin/riwayat/`): Warsh, Azraq path, for now.
 
 Talqin is three repos:
@@ -19,8 +17,7 @@ Talqin is three repos:
   (`requirements-core.txt`); it runs in Docker (`deploy/README.md`).
 - **The judging server** (`talqin/api`, what `./run.sh` starts, on a GPU): the big model, which checks mistakes. The
   production server relays each checking recitation to it, through a waiting line, an hour a day for each account
-  (`talqin/core/line.py`, `judge.py`, `plans.py`); for now it runs at home, through a WireGuard tunnel
-  (`deploy/private/README.md`).
+  (`talqin/core/line.py`, `judge.py`, `plans.py`); it can be another computer, reached through a private tunnel.
 
 ## What it does
 
@@ -240,6 +237,12 @@ The on-device trackers' tests (they must give exactly the server's answers) are 
 
 This API uses the Talqin Warsh model. How the model was built and trained, and its test results, are in its own repo (link coming soon).
 
+## AI, not a teacher
+
+Mistake detection is an artificial intelligence model that may make mistakes. It is for assistance only and must not be
+relied upon. It is not a replacement for a proficient, authorized teacher, because the Quran is only received through
+oral transmission (mushafahah).
+
 ## Limits
 
 - Verdicts come at each pause, not word by word.
@@ -257,3 +260,12 @@ This API uses the Talqin Warsh model. How the model was built and trained, and i
 - icefall by k2-fsa, the Zipformer recipe the streaming model was trained with: https://github.com/k2-fsa/icefall
 - King Fahd Glorious Quran Printing Complex, for the Warsh Quran text: https://qurancomplex.gov.sa
 - Hugging Face Transformers, PyTorch and FastAPI
+- Tafsir Center for Quranic Studies, for the tafsirs (CC BY 4.0): https://tafsir.net
+
+## Licence
+
+The code is free software under the [GNU Affero General Public License v3](LICENSE): use it, change it and share it; a
+changed version offered to others, on a server too, must share its code the same way. The name "Talqin" and its logo are
+not included. The Quran text, the tafsirs and the models are others', under their own terms: [NOTICE](NOTICE).
+
+Helping: [CONTRIBUTING.md](CONTRIBUTING.md). A security problem: [SECURITY.md](SECURITY.md).

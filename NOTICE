@@ -1,0 +1,26 @@
+Talqin API
+Copyright (C) 2026 Talqin
+
+The code is under the GNU Affero General Public License, version 3 (LICENSE). The name "Talqin" and its logo are not
+covered by it: a changed version needs its own name and logo.
+
+Notice about AI
+
+Mistake detection is an artificial intelligence model that may make mistakes. It is for assistance only and must not be
+relied upon. It is not a replacement for a proficient, authorized teacher, because the Quran is only received through
+oral transmission (mushafahah).
+
+Talqin's mistake checking model was made from muaalem-model-v3_2 by obadx (https://huggingface.co/obadx/muaalem-model-v3_2),
+under the Quran Muaalem License 1.0. That licence asks every product that runs the model, or one made from it, to show
+the notice above before the first use and in its menu, About or Help page, in each of its languages and always in
+Arabic, and to carry no advertisements. The model itself is not in this repository.
+
+Not ours, each under its own terms
+
+- The Warsh text of the Quran (data/warsh): King Fahd Glorious Quran Printing Complex, https://qurancomplex.gov.sa. The
+  text of the Quran is not to be changed.
+- The tafsirs (data/tafsir): the Tafsir MCP database of the Tafsir Center for Quranic Studies, https://tafsir.net,
+  Creative Commons Attribution 4.0 International, https://creativecommons.org/licenses/by/4.0/. Changes: cut by surah and
+  moved to the numbering of the Warsh text.
+- edlib by Martin Sosic (MIT License), https://github.com/Martinsos/edlib: its alignments written again in
+  packages/tracker and packages/tracker_dart.

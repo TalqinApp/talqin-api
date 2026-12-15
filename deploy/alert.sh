@@ -1,6 +1,6 @@
 #!/bin/sh
 # A message to the team's Discord alerts channel (DISCORD_WEBHOOK_ALERTS in deploy/.env); nothing when it is not set.
-# Used by backup.sh and watch.sh:  deploy/alert.sh "text"
+# Used by backup.sh:  deploy/alert.sh "text"
 cd "$(dirname "$0")/.."
 [ -f deploy/.env ] && { set -a; . deploy/.env; set +a; }
 [ -n "${DISCORD_WEBHOOK_ALERTS:-}" ] || exit 0

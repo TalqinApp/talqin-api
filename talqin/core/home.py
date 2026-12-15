@@ -1,4 +1,4 @@
-"""The home server's copies. It keeps every shared recording and the backups (deploy/private/pull.py, three times a day);
+"""The home server's copies. It keeps every shared recording and the backups (a script of its own, three times a day);
 this small server keeps a recording's audio only until both other copies are sure. Home reads here what changed, downloads
 the pieces it lacks, and confirms each recording by its files' SHA-256; then puts it in the private storage on Hugging
 Face and confirms that too. Only audio confirmed in both places is ever let go here.
@@ -11,11 +11,11 @@ Face and confirms that too. Only audio confirmed in both places is ever let go h
                                        -> {"saved": true} | {"saved": false, "wrong": [pieces missing or different]}
                                         | {"gone": true} (no such recording any more: the feed says so too)
   POST /v1/home/done                   {"recordings", "free_gb", "backups": {name: newest file}, "problems": [...]}:
-                                       a pull ended (deploy/watch.sh tells on Discord when none has for a day, or
+                                       a pull ended (our watch tells when none has for a day, or
                                        when one had problems)
 
 let_go(): the recorder calls it at each run. The audio of every recording confirmed in both places goes from here;
-nothing else ever does (home or Hugging Face away for long: it stays, and watch.sh tells when the disk is getting full).
+nothing else ever does (home or Hugging Face away for long: it stays, and our watch tells when the disk is getting full).
 Settings: TALQIN_HOME_TOKEN (home's key: long and random; none: no home server).
 """
 import hashlib

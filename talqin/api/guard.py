@@ -1,6 +1,6 @@
-"""The judge's own safety, for the live judge at home (deploy/private/README.md): how many recitations run, the GPU's and
+"""The judge's own safety, for a live judge: how many recitations run, the GPU's and
 the CPU's temperatures, and whether new recitations are taken. New ones are refused at GPU 80 C or CPU 82 C, and while
-the drain file exists (deploy/private/send.sh: an update waits until the running ones end). Core's line (talqin/core/
+the drain file exists (an update waits until the running ones end). Core's line (talqin/core/
 line.py) reads all of it at GET /v1/health and lowers the places before that (its heat brake).
 
 Settings: JUDGE_GPU_MAX (80), JUDGE_CPU_MAX (82), JUDGE_DRAIN_FILE (none: never drained), JUDGE_STARTS_LOG (a line
