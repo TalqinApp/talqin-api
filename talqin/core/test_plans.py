@@ -105,9 +105,8 @@ def test_who_may_check(db):
     assert plans.who_checks(start()) == "sign-in"
     w = plans.who_checks(start("a"))
     assert w.who == "a" and w.rank == 0 and w.left_s == 3600
-    # only on the device holding the account's place (another phone: signed out there), and a device must be named
-    assert plans.who_checks(start("a", device="b" * 32)) == "sign-in"
-    assert plans.who_checks(start("a", device=None)) == "sign-in"
+    assert plans.who_checks(start("a", device="b" * 32)).who == "a"  # on any of their devices
+    assert plans.who_checks(start("a", device=None)).who == "a"
     w.spent(100, 3600)
     w = plans.who_checks(start("a"))
     assert w.left_s == 0 and w.resets  # the relay says "limit", and when it comes back

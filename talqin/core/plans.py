@@ -123,16 +123,13 @@ def spend(uid, words, seconds, at=None):
 
 
 def who_checks(start):
-    """For the relay (judge.py): who recites, from the start message's sign-in; a Who, or why not ("sign-in"). Only on
-    the device that holds the account's place (its "device" and "platform", as the app's headers say them)."""
+    """For the relay (judge.py): who recites, from the start message's sign-in; a Who, or why not ("sign-in")."""
     if accounts.pool is None:
         return "sign-in"
     try:
         claims = accounts.claims_of(str(start.get("auth", "")))
         uid = accounts.seen(claims)
-        if not accounts.device_ok(uid, start.get("platform"), start.get("device")):
-            return "sign-in"  # another device took the account's place: signed out here
-    except (ValueError, HTTPException):  # not a sign-in, of a deleted account, or no device named
+    except (ValueError, HTTPException):  # not a sign-in, or of a deleted account
         return "sign-in"
     with accounts.pool.connection() as conn:
         u = use_of(conn, uid)

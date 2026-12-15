@@ -2,8 +2,8 @@
 
 Follows a Quran recitation on the device (a browser, a phone app): the streaming model's sounds are placed in the
 Quran by the same search as the Talqin API's server (`talqin/locate.py`), so the marker moves, the ayah is found and
-the phrases are placed without the server. Used by talqin-web. talqin-app uses its Dart copy, `../tracker_dart`:
-a change here goes there too (and into the Python), and the tests below show they still agree.
+the phrases are placed without the server. Used by talqin-app in the browser; on phones it uses the Dart copy,
+`../tracker_dart`: a change here goes there too (and into the Python), and the tests below show they still agree.
 
 - `edlib.ts`: the three edlib alignments the search uses, giving exactly edlib's answers.
 - `locate.ts`: `talqin/locate.py`, line for line (follow, read on, candidates, clear).
@@ -12,7 +12,7 @@ a change here goes there too (and into the Python), and the tests below show the
 - `tracker.ts`: the server's live rules (`talqin/session.py`): the marker, the words just said, finding the ayah, the
   jump to the next word after a pause, phrases cut at pauses, a phrase from another surah offered (`elsewhere`).
 - `steady.ts`: where the page's marker goes from the tracker's messages (it waits before going back or jumping);
-  the same as `../tracker_dart/lib/src/steady.dart`, used by talqin-web (talqin-app uses the Dart one).
+  the same as `../tracker_dart/lib/src/steady.dart`, used in the browser (phones use the Dart one).
 - `protocol.ts`: the API's messages and answers (`docs/protocol.md`).
 
 It is TypeScript source, no build step: Vite (the web page) compiles it.
@@ -31,7 +31,7 @@ tracker.start(null, { find: true, jumps: true, pieces: true, places: false })
 for (const msg of tracker.update(pcm, hearing.feed(pcm), hearing.fedS)) show(msg) // interim / piece messages
 ```
 
-talqin-web runs it in a Web Worker (`src/device/worker.ts` there), with sherpa-onnx's WebAssembly runtime.
+talqin-app runs it in a Web Worker (`web_ear/worker.ts` there), with sherpa-onnx's WebAssembly runtime.
 
 ## Tests
 
@@ -41,7 +41,7 @@ From this folder, after `npm install --no-bin-links` (the Python side from the r
   alignments against Python's edlib, case by case (random and real).
 - `npm run test:follow -- sounds.json clips.jsonl out.jsonl`: the search on recorded hearing, clip by clip. The
   training repo's `scripts/asr/test_following_device.py` prepares the files and compares it with the server's search.
-- `npm run test:live -- <talqin-web>/public/sherpa-onnx <streaming model folder> <bundle>`: the real WebAssembly model
+- `npm run test:live -- <talqin-app>/web/ear/sherpa-onnx <streaming model folder> <bundle>`: the real WebAssembly model
   and the tracker on whole recordings, as a phone would run them (see the top of `test/replay_live.ts`).
 - `npm run test:trace -- <runtime dir> <model dir> <bundle> trace.jsonl`: what this tracker did on whole recordings,
   step by step, and where the page's marker was, for `../tracker_dart/test/replay_trace.dart` to check the Dart copy

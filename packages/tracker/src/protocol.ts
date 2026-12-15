@@ -32,7 +32,7 @@ export interface Candidate {
   score: number // 0..1
 }
 
-/** A phrase, at a pause: where it is and the verdict of each word (reciting from memory), or only where (following). */
+/** A phrase, at a pause: where it is and the verdict of each word (mistake detection), or only where (following). */
 export interface Piece {
   type: 'piece'
   t0: number
@@ -45,7 +45,7 @@ export interface Piece {
   score?: number
   words?: WordVerdict[]
   extras?: Extra[]
-  skipped?: number[] // reciting from memory: words jumped over before the phrase; following: words of w0..w1 not heard
+  skipped?: number[] // mistake detection: words jumped over before the phrase; following: words of w0..w1 not heard
   candidates?: Candidate[]
   elsewhere?: Candidate // heard in another surah than the reciter's: offered, not taken (the page asks)
 }

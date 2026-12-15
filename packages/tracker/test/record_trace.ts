@@ -5,7 +5,7 @@
 // Run from packages/tracker/:  npm run test:trace -- <sherpa-onnx runtime dir> <model dir> <bundle dir> <trace.jsonl>
 //   (runtime and model as for test:live; bundle: sounds.json, words.json, recordings.json ([{name, first}]) and
 //   <name>.f32 for each). Each recording is followed four ways: alone with the place unknown, alone from its first
-//   word, as when reciting from memory (the server judging), as a lesson of its first 60 words (only they are
+//   word, as with mistake detection (the server judging), as a lesson of its first 60 words (only they are
 //   searched; the recording goes on past them), and as a lesson's pass repeated: its first 20 words, the reciter sent
 //   back to the first one (seek) once the marker gets to the last, as the lesson's repeat step does (what they said
 //   before it is not heard again from there). After each piece of audio the trace also keeps where

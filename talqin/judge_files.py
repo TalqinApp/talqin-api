@@ -1,4 +1,4 @@
-"""Judge many recordings as the app's mistake detection does (each recited from memory from where it starts), one JSON
+"""Judge many recordings as the app's mistake detection does (each from where it starts), one JSON
 per recording: the pieces as the app gets them, plus what the model heard in each (its sounds, their confidences and
 times) and the pause detector's inner silences, so the checker's rules can be tried again on them without the GPU.
 Recordings already judged are skipped (it can be stopped and run again).

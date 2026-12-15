@@ -49,7 +49,7 @@ def create_app():
                   description="Quran recitation: follow, find and check it. Messages: docs/protocol.md.",
                   lifespan=lifespan)
     app.add_middleware(Gzip, minimum_size=1000)
-    # Web pages at other addresses (talqin-web elsewhere, `npm run dev`) may call it: TALQIN_ORIGINS.
+    # Web pages at other addresses (the app in a browser) may call it: TALQIN_ORIGINS.
     app.add_middleware(CORSMiddleware, allow_origins=["*"] if "*" in config.ORIGINS else config.ORIGINS,
                        allow_methods=["GET", "POST"], allow_headers=["*"])
 

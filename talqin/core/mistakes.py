@@ -109,7 +109,7 @@ router = APIRouter(prefix="/v1/me/mistakes")
 
 
 @router.get("")
-def history(before: int = 0, uid: str = Depends(accounts.device_reader)):
+def history(before: int = 0, uid: str = Depends(accounts.reader)):
     with accounts.pool.connection() as conn:
         rows = conn.execute("""select id, at, riwayah, word, verdict, expected, heard, kind from mistakes where uid = %s
                                and (%s = 0 or id < %s) order by id desc limit 100""", (uid, before, before)).fetchall()
@@ -122,7 +122,7 @@ _stats = {}  # a reader -> (when, what they had then, their statistics), in each
 
 
 @router.get("/stats")
-def stats(uid: str = Depends(accounts.device_reader)):
+def stats(uid: str = Depends(accounts.reader)):
     """Counted again only when the reader's mistakes or words checked changed: up to 5000 words are compared letter
     by letter, not at each asking."""
     with accounts.pool.connection() as conn:
@@ -164,7 +164,7 @@ def _stats_of(uid):
 
 
 @router.delete("")
-def delete_all(uid: str = Depends(accounts.device_reader)):
+def delete_all(uid: str = Depends(accounts.reader)):
     with accounts.pool.connection() as conn:
         n = conn.execute("delete from mistakes where uid = %s", (uid,)).rowcount
     _stats.pop(uid, None)

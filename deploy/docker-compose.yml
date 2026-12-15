@@ -116,4 +116,4 @@ volumes:
   caddy_config:
   db_data:  # the readers' progress: deploy/backup.sh copies it each night
   recordings:  # the shared recordings (the dashboard keeps a copy on the second storage)
-  mistakes:  # the reports' sounds (reports.py; Pro's saved mistakes are kept as text, in the database)
+  mistakes:  # the reports' sounds (reports.py; the saved mistakes are kept as text, in the database)

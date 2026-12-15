@@ -12,18 +12,12 @@ confirmed, at a known provider, and no other account has the same mailbox (email
                                    their recitations, and what they said about themselves) and its version (0: none yet)
   PUT    /v1/me/docs/{kind}        its next version, only over the version the app read (else 409 with the newer one)
   GET    /v1/me                    what is kept: how many recitations, which documents
-  GET    /v1/me/device             this device and the account: its kind's place held by it, by another, or by none
-  POST   /v1/me/device             this device takes its kind's place (the other one there is signed out)
-  DELETE /v1/me/device             this device leaves its place (signing out)
+  .../v1/me/device                 for the apps from when an account was open on one phone and one browser at a time
+                                   (1.4.0 and before): always theirs
   DELETE /v1/me?recordings=keep    everything kept for the account; its shared recordings too, unless "keep" (then
                                    they stay for training, linked to no one)
 
-One account, one phone and one browser at a time: each signed-in request of the app names its device (X-Talqin-Device,
-the install's random id) and its kind (X-Talqin-Platform: android, ios, web). An account's place for that kind is held
-by one device, the last to take it (POST /v1/me/device, after the reader says so on the new one); the progress kept
-here (recitations, documents, saved mistakes) answers another device 401 "device-replaced", and the app there signs
-out. A place no device holds is taken by the first that asks. The day's checking minutes (the website
-too, which is no device), and the shared recordings (given for training: older apps keep sending them) need none.
+An account may be open on any number of devices at once: each copies the others' progress here.
 
 Settings: TALQIN_DATABASE (PostgreSQL, like postgresql://talqin:password@db/talqin), FIREBASE_PROJECT (talqin-signin).
 Without TALQIN_DATABASE these answer 503, and the rest of the API works as before.
@@ -57,8 +51,6 @@ DISK = os.environ.get("RECORDINGS_DIR", "/data/recordings")  # on the same disk 
 MAX_DOC = 2_000_000  # bytes of a document's JSON
 MAX_DOCS = {"reader": 4096, "challenges": 300_000}  # ...smaller for these (a few choices; the games' records)
 UID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")  # an account id (Firebase's: 28 letters and digits); it names folders
-DEVICE = re.compile(r"^[0-9a-f]{32}$")  # an install's random id (the app's Settings.deviceId: 16 bytes in hex)
-SLOTS = {"android": "phone", "ios": "phone", "web": "web"}  # one phone and one browser at a time for each account
 
 SCHEMA = """
 create table if not exists readers (
@@ -97,13 +89,7 @@ create table if not exists docs (
 create table if not exists readers_gone (
   uid text primary key,
   at timestamptz not null default now());
--- the device each account is signed in on, one for each kind (slot: phone, web); a newer one takes its place
-create table if not exists reader_devices (
-  uid text not null references readers on delete cascade,
-  slot text not null,
-  device text not null,
-  since timestamptz not null default now(),
-  primary key (uid, slot));
+drop table if exists reader_devices;  -- from when an account was open on one phone and one browser at a time
 """
 
 pool = None
@@ -221,42 +207,6 @@ def seen(claims):
     return uid
 
 
-def slot_of(platform, device):
-    """The place a device takes (phone, web) and its id, from the app's headers (or a recitation's start message);
-    401 when they are missing or not an app's."""
-    slot = SLOTS.get(str(platform))
-    if slot is None or not isinstance(device, str) or not DEVICE.match(device):
-        raise HTTPException(401, "device-unknown")
-    return slot, device
-
-
-def holder(conn, uid, slot):
-    """The device holding the account's place of this kind, or None."""
-    row = conn.execute("select device from reader_devices where uid = %s and slot = %s", (uid, slot)).fetchone()
-    return row[0] if row else None
-
-
-def device_ok(uid, platform, device):
-    """This device holds the account's place of its kind (an empty place is taken by it at once); False when another
-    device took it. 401 when the device is not named."""
-    slot, device = slot_of(platform, device)
-    with pool.connection() as conn:
-        held = holder(conn, uid, slot)
-        if held is None:  # the first to come: theirs (two at once: the first insert wins, the other reads it)
-            conn.execute("insert into reader_devices (uid, slot, device) values (%s, %s, %s) on conflict do nothing",
-                         (uid, slot, device))
-            held = holder(conn, uid, slot)
-    return held == device
-
-
-def device_reader(uid: str = Depends(reader), x_talqin_device: str = Header(default=""),
-                  x_talqin_platform: str = Header(default="")):
-    """The signed-in reader, on the device that holds their place (401 "device-replaced" on another one)."""
-    if not device_ok(uid, x_talqin_platform, x_talqin_device):
-        raise HTTPException(401, "device-replaced")
-    return uid
-
-
 class Sessions(BaseModel):
     sessions: list[dict]
 
@@ -270,7 +220,7 @@ router = APIRouter(prefix="/v1/me")
 
 
 @router.post("/sessions")
-def add_sessions(body: Sessions, uid: str = Depends(device_reader)):
+def add_sessions(body: Sessions, uid: str = Depends(reader)):
     if len(body.sessions) > MAX_SESSIONS:
         raise HTTPException(413, f"at most {MAX_SESSIONS} at a time")
     rows = []
@@ -290,7 +240,7 @@ def add_sessions(body: Sessions, uid: str = Depends(device_reader)):
 
 
 @router.get("/sessions")
-def get_sessions(after: int = 0, uid: str = Depends(device_reader)):
+def get_sessions(after: int = 0, uid: str = Depends(reader)):
     with pool.connection() as conn:
         rows = conn.execute("select seq, data from sessions where uid = %s and seq > %s order by seq limit %s",
                             (uid, after, MAX_SESSIONS)).fetchall()
@@ -298,7 +248,7 @@ def get_sessions(after: int = 0, uid: str = Depends(device_reader)):
 
 
 @router.get("/docs/{kind}")
-def get_doc(kind: str, uid: str = Depends(device_reader)):
+def get_doc(kind: str, uid: str = Depends(reader)):
     if kind not in KINDS:
         raise HTTPException(404)
     with pool.connection() as conn:
@@ -307,7 +257,7 @@ def get_doc(kind: str, uid: str = Depends(device_reader)):
 
 
 @router.put("/docs/{kind}")
-def put_doc(kind: str, body: Doc, uid: str = Depends(device_reader)):
+def put_doc(kind: str, body: Doc, uid: str = Depends(reader)):
     if kind not in KINDS:
         raise HTTPException(404)
     if len(json.dumps(body.data)) > MAX_DOCS.get(kind, MAX_DOC):
@@ -325,33 +275,15 @@ def put_doc(kind: str, body: Doc, uid: str = Depends(device_reader)):
 
 
 @router.get("/device")
-def device_state(uid: str = Depends(reader), x_talqin_device: str = Header(default=""),
-                 x_talqin_platform: str = Header(default="")):
-    """Whether this device holds the account's place of its kind (mine), another one does (other), or none."""
-    slot, device = slot_of(x_talqin_platform, x_talqin_device)
-    with pool.connection() as conn:
-        held = holder(conn, uid, slot)
-    return {"slot": slot, "mine": held == device, "other": held is not None and held != device}
-
-
 @router.post("/device")
-def take_device(uid: str = Depends(reader), x_talqin_device: str = Header(default=""),
-                x_talqin_platform: str = Header(default="")):
-    """This device takes the account's place of its kind: the one there before is signed out (the reader said so)."""
-    slot, device = slot_of(x_talqin_platform, x_talqin_device)
-    with pool.connection() as conn:
-        conn.execute("""insert into reader_devices (uid, slot, device) values (%s, %s, %s) on conflict (uid, slot)
-                        do update set device = excluded.device, since = now()""", (uid, slot, device))
-    return {"slot": slot, "mine": True, "other": False}
+def device(uid: str = Depends(reader), x_talqin_platform: str = Header(default="")):
+    """For the apps from when an account was open on one phone and one browser at a time: this device's, always (they ask
+    the reader nothing then, and sign no one out)."""
+    return {"slot": "web" if x_talqin_platform == "web" else "phone", "mine": True, "other": False}
 
 
 @router.delete("/device")
-def leave_device(uid: str = Depends(reader), x_talqin_device: str = Header(default=""),
-                 x_talqin_platform: str = Header(default="")):
-    """This device leaves its place (signing out): the next device to sign in is not asked about it."""
-    slot, device = slot_of(x_talqin_platform, x_talqin_device)
-    with pool.connection() as conn:
-        conn.execute("delete from reader_devices where uid = %s and slot = %s and device = %s", (uid, slot, device))
+def leave_device(uid: str = Depends(reader)):
     return {"left": True}
 
 

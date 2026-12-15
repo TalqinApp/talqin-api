@@ -1,7 +1,7 @@
 """The small streaming model that runs on the reciter's own device (phone or computer, in the browser).
 
 It follows the reciter and finds the ayah there, so the server's model only judges the finished phrases at the
-pauses (reciting from memory), and is not needed at all to follow or find. It writes the same sounds as the server's
+pauses (mistake detection), and is not needed at all to follow or find. It writes the same sounds as the server's
 model; it hears them less exactly, enough to follow but not to judge. The server only hands out its files and the
 Quran as sounds (/v1/riwayat/{id}/sounds); the clients do the rest (@talqin/tracker in packages/tracker, used by
 talqin-app, on phones and in the browser). Without the model, everything runs on the server as before.

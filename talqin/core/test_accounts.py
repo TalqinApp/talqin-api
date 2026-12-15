@@ -206,39 +206,20 @@ def test_readers_kept_before_get_their_mailbox(client):
     assert (r.status_code, r.json()) == (403, {"detail": "email-taken"})
 
 
-def test_one_phone_and_one_browser_at_a_time(client):
-    a, b, c, d = ("a" * 32, "b" * 32, "c" * 32, "d" * 32)
+def test_an_account_on_many_devices_at_once(client):
     docs = "/v1/me/docs/bookmarks"
-    # no device holds the place yet: the first to come takes it
-    assert client.get("/v1/me/device", headers=as_("r", a)).json() == {"slot": "phone", "mine": False, "other": False}
-    assert client.get(docs, headers=as_("r", a)).status_code == 200
-    assert client.get("/v1/me/device", headers=as_("r", a)).json()["mine"] is True
-    # another phone: asked first (other), refused until it takes the place, and then the first one is
-    assert client.get("/v1/me/device", headers=as_("r", b)).json() == {"slot": "phone", "mine": False, "other": True}
-    r = client.get(docs, headers=as_("r", b))
-    assert (r.status_code, r.json()["detail"]) == (401, "device-replaced")
-    assert client.post("/v1/me/device", headers=as_("r", b)).json()["mine"] is True
-    assert client.get(docs, headers=as_("r", b)).status_code == 200
-    assert client.get(docs, headers=as_("r", a)).json()["detail"] == "device-replaced"
-    assert client.get(docs, headers=as_("r", a, platform="ios")).json()["detail"] == "device-replaced"  # a phone too
-    # a browser beside the phone; a second browser takes the first one's place, the phone stays
-    assert client.get(docs, headers=as_("r", c, platform="web")).status_code == 200
-    assert client.post("/v1/me/device", headers=as_("r", d, platform="web")).status_code == 200
-    assert client.get(docs, headers=as_("r", c, platform="web")).json()["detail"] == "device-replaced"
-    assert client.get(docs, headers=as_("r", b)).status_code == 200
-    # another reader's places are their own
-    assert client.get(docs, headers=as_("s", a)).status_code == 200
-    # no device named: no progress (what the account is, its plan: the website's, as before)
-    assert client.get(docs, headers=as_("r", None)).json()["detail"] == "device-unknown"
-    assert client.get(docs, headers=as_("r", "not-an-id")).json()["detail"] == "device-unknown"
-    assert client.get(docs, headers=as_("r", a, platform="windows")).json()["detail"] == "device-unknown"
-    assert client.get("/v1/me", headers=as_("r", None)).status_code == 200
-    # signing out leaves the place (only the device holding it can): the next phone is not asked
-    client.delete("/v1/me/device", headers=as_("r", a))
-    assert client.get("/v1/me/device", headers=as_("r", a)).json()["other"] is True  # b's still
-    client.delete("/v1/me/device", headers=as_("r", b))
-    assert client.get("/v1/me/device", headers=as_("r", a)).json() == {"slot": "phone", "mine": False, "other": False}
-    # the account deleted: its places too
-    client.delete("/v1/me", headers=as_("r", a))
-    with accounts.pool.connection() as conn:
-        assert conn.execute("select count(*) from reader_devices where uid = 'r'").fetchone()[0] == 0
+    phones = [("a" * 32, "android"), ("b" * 32, "android"), ("c" * 32, "ios"), ("d" * 32, "web"), ("e" * 32, "web"),
+              (None, "android")]
+    for device, platform in phones * 2:  # each in turn, then each again: none is signed out by another
+        h = as_("r", device, platform=platform)
+        assert client.get(docs, headers=h).status_code == 200
+        # what the apps up to 1.4.0 ask: always theirs, so they ask the reader nothing
+        theirs = {"slot": "web" if device and platform == "web" else "phone", "mine": True, "other": False}
+        assert client.get("/v1/me/device", headers=h).json() == theirs
+        assert client.post("/v1/me/device", headers=h).json() == theirs
+        assert client.delete("/v1/me/device", headers=h).json() == {"left": True}
+    assert client.get("/v1/me/device").status_code == 401  # signed in, still
+    # what one writes, the others read
+    h1, h2 = as_("r", "a" * 32), as_("r", "b" * 32)
+    assert client.put(docs, headers=h1, json={"version": 0, "data": {"x": 1}}).json() == {"version": 1}
+    assert client.get(docs, headers=h2).json() == {"version": 1, "data": {"x": 1}}

@@ -5,7 +5,7 @@ followed in the right order, and that a stop the pause detector missed at a Mush
 Run from the repo root (MODEL_DIR=<folder> for another model than the default riwayah's):
   python -m talqin.check                              the checks with no audio only
   python -m talqin.check recitation.flac              the engine finds the place, as when reciting freely
-  python -m talqin.check recitation.flac --from 2:1   recite from memory, from surah 2, ayah 1
+  python -m talqin.check recitation.flac --from 2:1   mistake detection, from surah 2, ayah 1
 The recording can be wav, flac, ogg or mp3, at any sample rate.
 """
 import argparse
@@ -245,7 +245,7 @@ def short_stops(engine):
 def main():
     args = argparse.ArgumentParser(description="Check the engine on recordings, without a browser.")
     args.add_argument("files", nargs="*", help="recordings to check")
-    args.add_argument("--from", dest="start", help="surah:ayah where the recitation starts (recite from memory)")
+    args.add_argument("--from", dest="start", help="surah:ayah where the recitation starts (mistake detection)")
     args = args.parse_args()
     t = time.time()
     engine = Engine()

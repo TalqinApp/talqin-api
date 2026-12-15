@@ -103,7 +103,7 @@ async def recite_here(socket, rid):
     await feed(socket, session.inbox)
 
 
-# The addresses from before /v1, for the default riwayah (pages built before talqin-web).
+# The addresses from before /v1, for the default riwayah (old pages).
 def default():
     return next(iter(engines))
 

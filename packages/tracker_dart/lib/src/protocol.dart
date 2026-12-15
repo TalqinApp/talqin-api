@@ -198,7 +198,7 @@ class Interim extends Message {
       };
 }
 
-/// A phrase, at a pause: where it is and the verdict of each word (reciting from memory), or only where (following).
+/// A phrase, at a pause: where it is and the verdict of each word (mistake detection), or only where (following).
 class Piece extends Message {
   final double t0;
   final double t1;
@@ -271,7 +271,7 @@ class Piece extends Message {
       };
 }
 
-/// For the server (reciting from memory with the device following): where the device heard the reciter.
+/// For the server (mistake detection with the device following): where the device heard the reciter.
 class PlaceMessage extends Message {
   final double t;
   final int w0;

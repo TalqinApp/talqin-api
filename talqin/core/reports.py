@@ -81,7 +81,7 @@ router = APIRouter()
 
 @router.post("/v1/me/reports")
 async def report(data: str = Form(...), audio: UploadFile | None = File(None),
-                 uid: str = Depends(accounts.device_reader)):
+                 uid: str = Depends(accounts.reader)):
     sound = await audio.read(MAX_AUDIO + 1) if audio is not None else None
     return await asyncio.to_thread(keep, uid, data, sound)  # the database and the file in a thread
 

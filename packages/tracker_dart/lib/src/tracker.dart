@@ -57,7 +57,7 @@ const int _firstLead = 3; // the place unknown: a place only when it fits this m
 const int _nearBeat = 2; // ...and a place on the pages in view waits while one elsewhere fits this many sounds better
 // (the reader reciting another page)
 
-/// What the device does on its own. Reciting from memory, the server judges every phrase and is told where the device
+/// What the device does on its own. With mistake detection, the server judges every phrase and is told where the device
 /// heard the reciter; following and finding, the device does it all.
 class TrackOptions {
   final bool find; // search the whole Quran while the place is unknown (else wait for the app to give the place)
@@ -70,7 +70,7 @@ class TrackOptions {
   /// The device all alone (following, finding).
   static const alone = TrackOptions(find: true, jumps: true, pieces: true, places: false);
 
-  /// Reciting from memory: the server judges each phrase and is told where the device heard the reciter.
+  /// Mistake detection: the server judges each phrase and is told where the device heard the reciter.
   static const memorize = TrackOptions(find: true, jumps: false, pieces: false, places: true);
 }
 
