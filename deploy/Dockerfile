@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
-# The production API (talqin.core): the Quran, the streaming model's files, and recitations followed with the small
-# model. No big model, no PyTorch. Built from the repo root by deploy/docker-compose.yml.
+# The production API (talqin.core): the Quran, the streaming model's files (the recorder cuts the shared
+# recordings with it). No big model, no PyTorch. Built from the repo root by deploy/docker-compose.yml.
 FROM python:3.11-slim
 
 WORKDIR /app

@@ -10,10 +10,18 @@ from pathlib import Path
 
 import pytest
 
-from .core.sounds import Sounds, SoundsLocator
-from .locate import distance
+from .core.sounds import Sounds
+from .locate import Locator, distance
 
 DATA = Path(__file__).resolve().parents[1] / "data" / "warsh" / "core"
+
+
+class SoundsLocator(Locator):
+    """locate.py's search on the server's sounds (as the devices search them)."""
+
+    def __init__(self, sounds):  # noqa: super().__init__ builds the spans from the Quran index, which sounds.json has
+        self.q = sounds
+        self.spans = sounds.spans
 
 
 @pytest.fixture(scope="module")

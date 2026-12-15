@@ -9,7 +9,6 @@ Run:  TALQIN_TEST_DATABASE=postgresql://talqin:test@127.0.0.1:55432/talqin pytho
 import asyncio
 import io
 import json
-import queue
 import re
 import time
 import wave
@@ -24,7 +23,6 @@ from starlette.websockets import WebSocketDisconnect
 from . import accounts, judge, limits, mistakes, recordings, reports
 from . import app as core_app
 from ..web import OnlyFrom
-from .session import FollowSession
 from .test_accounts import KEY, URL, as_, token
 from .test_judge import SECOND, setup, start, until  # noqa: F401 (setup: the judge tests' fixture)
 from .test_line import Reader, run, serve
@@ -144,21 +142,9 @@ def test_no_api_pages_and_safe_headers(api):
 
 # --- recitations: too many at once, from another site, audio too fast
 
-class Quiet:
-    """The follow session, doing nothing (no model here)."""
-
-    def __init__(self, core, send):
-        self.inbox = queue.Queue()
-
-    def run(self):
-        while self.inbox.get()[0] != "close":
-            pass
-
-
 def test_recitations_at_once_from_one_address(monkeypatch):
     monkeypatch.setattr(limits, "MAX_SOCKETS_ADDRESS", 2)
     monkeypatch.setitem(core_app.cores, "warsh", object())
-    monkeypatch.setattr(core_app, "FollowSession", Quiet)
     c = TestClient(core_app.create_app())
     url, here = "/v1/riwayat/warsh/recite", {"x-real-ip": "198.51.100.7"}
     with c.websocket_connect(url, headers=here), c.websocket_connect(url, headers=here):
@@ -177,28 +163,37 @@ def test_recitations_at_once_from_one_address(monkeypatch):
 
 
 def test_audio_faster_than_recited_ends_the_recitation():
-    got = queue.Queue()
+    got = []
+
+    class Judged:  # a recitation being checked
+        on = True
+
+        async def audio(self, frame):
+            got.append(len(frame))
+
+        async def begin(self, start):
+            return "relayed"
+
+        async def end(self):
+            pass
+
     app = FastAPI()
 
     @app.websocket("/r")
     async def r(socket: WebSocket):
         await socket.accept()
-        await core_app.route(socket, got, judge.Relay("warsh", None, None), limits.Pace(rate=1.5, burst=2.0))
+        await core_app.route(socket, None, Judged(), limits.Pace(rate=1.5, burst=2.0))
 
     with TestClient(app).websocket_connect("/r") as ws:
         ws.send_text("not json")  # let go
         ws.send_text("[1, 2]")  # not an object: let go
-        ws.send_text(json.dumps({"type": "start", "audio": "int16"}))
+        ws.send_text(json.dumps({"type": "start", "check": True, "audio": "int16"}))
         for _ in range(4):
             ws.send_bytes(SECOND)  # 4 s at once: 2 are taken, then the connection ends
         with pytest.raises(WebSocketDisconnect) as e:
             ws.receive_text()
         assert e.value.code == 1008
-    items = []
-    while not got.empty():
-        items.append(got.get())
-    assert [k for k, _ in items if k == "control"] == ["control"]
-    assert sum(len(a) for k, a in items if k == "audio") == 2 * 16000
+    assert got == [len(SECOND)] * 2
 
 
 def test_pace():
@@ -249,14 +244,14 @@ def test_only_the_protocols_messages_reach_the_judge():
            "range": [10, 40], "auth": "token", "app": "1.3.2", "phone": "abc"}
     assert judge.clean_start(app) == {"type": "start", "check": True, "source": "mic", "word": 12, "tracker": "device",
                                       "audio": "int16", "range": [10, 40]}
-    ok = [{"type": "stop"}, {"type": "seek", "word": 3}, {"type": "tracker", "device": False},
+    ok = [{"type": "stop"}, {"type": "seek", "word": 3},
           {"type": "place", "t": 1.5, "w0": 3, "w1": 5}, {"type": "place", "t": 2, "w0": 3, "w1": 5, "found": True}]
     assert [judge.clean_control(m) for m in ok] == ok
     assert judge.clean_control({"type": "stop", "junk": "x" * 1000}) == {"type": "stop"}
     for bad in ({"type": "seek"}, {"type": "seek", "word": -1}, {"type": "seek", "word": "3"}, {"type": "seek", "word": True},
                 {"type": "seek", "word": 10 ** 12}, {"type": "place", "t": "now", "w0": 1, "w1": 2},
                 {"type": "place", "t": float("nan"), "w0": 1, "w1": 2}, {"type": "place", "t": 1, "w0": [1], "w1": 2},
-                {"type": "tracker", "device": True}, {"type": "start"}, {"type": "eval", "code": "x"}, {}):
+                {"type": "tracker", "device": False}, {"type": "start"}, {"type": "eval", "code": "x"}, {}):
         assert judge.clean_control(bad) is None, bad
 
 
@@ -268,7 +263,7 @@ def test_control_messages_too_big_or_too_many_end_the_connection():
         @app.websocket("/r")
         async def r(socket: WebSocket):
             await socket.accept()
-            await core_app.route(socket, queue.Queue(), judge.Relay("warsh", None, None), limits.Pace(), texts=texts)
+            await core_app.route(socket, None, judge.Relay("warsh", None, None), limits.Pace(), texts=texts)
 
         return TestClient(app).websocket_connect("/r")
 
@@ -284,120 +279,6 @@ def test_control_messages_too_big_or_too_many_end_the_connection():
         with pytest.raises(WebSocketDisconnect) as e:
             ws.receive_text()
         assert e.value.code == 1008
-
-
-def test_so_many_followed_here_at_once(monkeypatch):
-    from . import session as follow
-    monkeypatch.setattr(follow, "MAX_FOLLOW", 1)
-    monkeypatch.setattr(follow, "_following", 0)
-
-    def made(sent):  # a follow session without the model: what it does at start, rest and close
-        s = FollowSession.__new__(FollowSession)
-        s.on, s.send, s.inbox = False, sent.append, follow.Inbox()
-        s.hearing = type("Hearing", (), {"begin": lambda self: None})()
-        s.tracker = type("Tracker", (), {"start": lambda self, *a: None})()
-        s.core = type("Core", (), {"sounds": type("Sounds", (), {"n_words": 10})()})()
-        return s
-
-    a_sent, b_sent = [], []
-    a, b = made(a_sent), made(b_sent)
-    a.handle("control", {"type": "start"})
-    b.handle("control", {"type": "start"})
-    assert a_sent == [{"type": "started"}] and b_sent == [{"type": "error", "message": "busy"}]
-    a.handle("control", {"type": "rest"})  # a's ends: b's turn
-    b.handle("control", {"type": "start"})
-    assert b_sent[-1] == {"type": "started"}
-    b.inbox.put(("close", None))  # the app went away: its place given back
-    b.run()
-    assert follow._following == 0
-
-
-def followed(monkeypatch, sent, tracker):
-    """A follow session without the model, with this tracker."""
-    from . import session as follow
-    monkeypatch.setattr(follow, "_following", 0)
-    s = FollowSession.__new__(FollowSession)
-    s.on, s.send, s.inbox, s.rest = False, sent.append, follow.Inbox(), __import__("numpy").zeros(0, "float32")
-    s.hearing = type("Hearing", (), {"begin": lambda self: None, "feed": lambda self, pcm: [], "fed_s": 0.0,
-                                     "segment_tokens": []})()
-    s.tracker = tracker
-    s.core = type("Core", (), {"sounds": type("Sounds", (), {"n_words": 10})()})()
-    return s
-
-
-def test_a_place_that_is_not_a_number_is_no_place(monkeypatch):
-    # {"type": "start", "word": "x"} raised inside the tracker with the recitation already begun
-    places = []
-    tracker = type("Tracker", (), {"start": lambda self, word, *a: places.append(word),
-                                   "seek": lambda self, word: places.append(word)})()
-    sent = []
-    s = followed(monkeypatch, sent, tracker)
-    for word in ("x", True, 1.5, [3], {"w": 1}, None, 7):
-        s.handle("control", {"type": "start", "word": word})
-    for word in ("x", None, [1], 4):
-        s.handle("control", {"type": "seek", "word": word})
-    s.handle("control", {"type": "seek"})
-    assert places == [None, None, None, None, None, None, 7, 4]
-    assert all(m == {"type": "started"} for m in sent)
-
-
-def test_a_problem_ends_the_recitation_and_is_logged_once(monkeypatch, capsys):
-    # the same error at each next sound (ten a second, each with its traceback) would fill the log
-    import numpy as np
-    from . import session as follow
-
-    def update(self, *a):
-        raise RuntimeError("inside the tracker")
-
-    sent = []
-    s = followed(monkeypatch, sent, type("Tracker", (), {"start": lambda self, *a: None, "update": update})())
-    s.inbox.put(("control", {"type": "start"}))
-    for _ in range(30):
-        s.inbox.put_audio(np.zeros(1600, np.float32))
-    s.inbox.put(("close", None))
-    s.run()
-    assert sent == [{"type": "started"}, {"type": "error", "message": "server-error"}]
-    assert capsys.readouterr().err.count("Traceback") == 1
-    assert not s.on and follow._following == 0 and s.inbox.late == 0
-
-
-def test_audio_the_server_cannot_keep_up_with_is_not_kept_without_end(monkeypatch):
-    # nothing reads this inbox (a server too busy): the audio waiting in it is memory, 1.5 MB a second from the
-    # sockets one address may open
-    from . import session as follow
-    monkeypatch.setattr(core_app, "MAX_LATE", 3)
-    inbox = follow.Inbox()
-    app = FastAPI()
-
-    @app.websocket("/r")
-    async def r(socket: WebSocket):
-        await socket.accept()
-        await core_app.route(socket, inbox, judge.Relay("warsh", None, None), limits.Pace(rate=100, burst=1000))
-
-    with TestClient(app).websocket_connect("/r") as ws:
-        ws.send_text(json.dumps({"type": "start", "audio": "int16"}))
-        for _ in range(8):
-            ws.send_bytes(SECOND)
-        with pytest.raises(WebSocketDisconnect) as e:
-            ws.receive_text()
-        assert e.value.code == 1013
-    assert 3 < inbox.late <= 4
-
-
-def test_errors_tell_the_client_nothing_of_the_server():
-    from . import session as follow
-    s = FollowSession.__new__(FollowSession)
-    s.inbox, sent, s.on = follow.Inbox(), [], False
-    s.send = sent.append
-
-    def boom(kind, data):
-        raise RuntimeError("/app/talqin/core/secret.py line 3")
-
-    s.handle = boom
-    s.inbox.put(("control", {"type": "start"}))
-    s.inbox.put(("close", None))
-    s.run()
-    assert sent == [{"type": "error", "message": "server-error"}]
 
 
 # --- the judge's places: one per account
@@ -429,7 +310,7 @@ def test_one_place_per_account_the_newest():
 
 
 def test_a_second_recitation_of_the_same_account_takes_the_place(setup):
-    b, client, _ = setup()
+    b, client = setup()
     with client.websocket_connect("/v1/riwayat/warsh/recite") as first:
         first.send_text(json.dumps(start("u1")))
         assert first.receive_json()["type"] == "started"
@@ -442,7 +323,7 @@ def test_a_second_recitation_of_the_same_account_takes_the_place(setup):
 
 
 def test_what_is_used_is_kept_as_it_goes(setup, monkeypatch):
-    b, client, _ = setup()
+    b, client = setup()
     used = []
 
     async def reader(start):
@@ -597,7 +478,7 @@ def test_requests_without_end_from_one_address(monkeypatch):
 
 def test_the_judges_own_words_stay_inside(setup):
     # the judge tells its errors in full (for our own pages): an app is told only that there was one
-    b, client, _ = setup()
+    b, client = setup()
     b.trouble = "KeyError('/app/talqin/session.py line 151')"
     with client.websocket_connect("/v1/riwayat/warsh/recite") as ws:
         ws.send_text(json.dumps(start("u9")))

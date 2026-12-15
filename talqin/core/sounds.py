@@ -1,9 +1,6 @@
 """The Quran as the devices search it, read from the server's own sounds.json (what /v1/riwayat/{id}/sounds sends):
-the same one-character-per-sound stream, for the Python copy of the device's tracker (tracker.py). The Python copy of
-packages/tracker/src/sounds.ts, on characters (as locate.py searches) rather than numbers."""
+the same one-character-per-sound stream, and what was heard written in Arabic letters (the recordings' pieces)."""
 import unicodedata
-
-from ..locate import Locator
 
 
 class Sounds:
@@ -59,11 +56,3 @@ class Sounds:
                 if i + 1 == len(toks) or not vowel(toks[i + 1]):
                     out += sukun
         return unicodedata.normalize("NFC", out)
-
-
-class SoundsLocator(Locator):
-    """locate.py's own search, on these sounds (so the answers are the reference ones)."""
-
-    def __init__(self, sounds):  # noqa: super().__init__ builds the spans from the Quran index, which sounds.json has
-        self.q = sounds
-        self.spans = sounds.spans

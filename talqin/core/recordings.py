@@ -50,6 +50,7 @@ from pathlib import Path
 
 import edlib
 import numpy as np
+import sherpa_onnx
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
@@ -59,9 +60,17 @@ from .. import config
 from ..riwayat import served
 from ..stream import StreamModel
 from . import accounts, limits
-from .hearing import recognizer
 from .sounds import Sounds
-from .tracker import FLOOR_GAP_DB, FRAME, KEEP_DB, LEVELS_S, LOUD_DB, PAUSE_S, RANGE_DB, SR
+
+SR = 16000
+# The loudness rule of the devices' tracker (packages/tracker's tracker.ts), to find the pauses
+FRAME = 512  # 32 ms
+PAUSE_S = 0.45  # a silence this long ends the phrase
+LOUD_DB = 12  # this much over the room's noise floor starts voice...
+KEEP_DB = 8  # ...and voice goes on while this much over it...
+RANGE_DB = 25  # ...if also within this much of the loud parts
+FLOOR_GAP_DB = 20
+LEVELS_S = 15
 
 DIR = Path(os.environ.get("RECORDINGS_DIR", "/data/recordings"))
 STAFF_TOKEN = os.environ.get("TALQIN_STAFF_TOKEN", "")
@@ -384,7 +393,7 @@ def piece_audio(rid: str, n: int):
 # --- the cutting ---------------------------------------------------------------------------------------------------
 
 def phrases(pcm):
-    """Where the voice is, by the tracker's loudness rule (tracker.py's Loudness): stretches of voice with no pause
+    """Where the voice is, by the devices' tracker's loudness rule (tracker.ts's Loudness): stretches of voice with no pause
     (PAUSE_S) inside, [(start, end)] in seconds. The room's levels come from the 15 s around each moment (live, the
     tracker has only the seconds before, so the first ones count as voice until the reader is heard)."""
     n = len(pcm) // FRAME
@@ -487,6 +496,13 @@ def fill(times, end):
     for i in range(1, n):
         out[i] = max(out[i], out[i - 1])
     return [round(max(0.0, t), 2) for t in out]
+
+
+def recognizer(folder):
+    """The streaming model in `folder` (model.int8.onnx, tokens.txt)."""
+    return sherpa_onnx.OnlineRecognizer.from_zipformer2_ctc(
+        tokens=f"{folder}/tokens.txt", model=f"{folder}/model.int8.onnx", num_threads=1, sample_rate=SR,
+        feature_dim=80, decoding_method="greedy_search", provider="cpu")
 
 
 class Cutter:

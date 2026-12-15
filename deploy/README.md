@@ -1,9 +1,9 @@
 # The production server
 
-`core.talqin.app` runs the core API (`talqin/core`): the Quran's text and sounds, the streaming model's files, and
-recitations followed with the small model for the phones that cannot run it, and each signed-in reader's progress
-(statistics, daily wird, memorization plans) in PostgreSQL (`talqin/core/accounts.py`). No GPU, no big model, no
-PyTorch.
+`core.talqin.app` runs the core API (`talqin/core`): the Quran's text and sounds, the streaming model's files (each
+phone follows its reciter itself), and each signed-in reader's progress (statistics, daily wird, memorization plans)
+in PostgreSQL (`talqin/core/accounts.py`). No GPU, no big model, no PyTorch.
+
 Checking mistakes is relayed to the judging server (`talqin/api`, on a GPU at home: `deploy/private/README.md`), through
 the waiting line (the `line` service); each account has an hour a day (`CHECK_MINUTES_DAY`), and the staff give a
 reader more with `deploy/private/staff.sh`.
@@ -27,8 +27,7 @@ It runs in Docker: the same Python and packages everywhere, restarted by itself 
 3. Check: `https://core.talqin.app/health` says `{"ok": true}`, and `https://core.talqin.app/v1/riwayat/warsh`
    answers.
 
-`WORKERS`: server processes, about one per CPU core (leave one for the rest): 5 on a 6-core server. Each one follows
-many recitations at once (the small model runs about 25 times faster than real time on one core).
+`WORKERS`: server processes, about one per CPU core (leave one for the rest): 5 on a 6-core server.
 
 ## Updating
 

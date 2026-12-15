@@ -1,6 +1,6 @@
-"""The production API (core.talqin.app): the Quran's text and sounds, the streaming model's files, and recitations
-followed here with the small model for the devices that cannot run it. No big model, no PyTorch: a recitation that
-checks mistakes is relayed to the judge (talqin.api, on a GPU) through the line (judge.py, line.py).
+"""The production API (core.talqin.app): the Quran's text and sounds, and the streaming model's files. The devices
+follow the reciter themselves; only a recitation that checks mistakes comes here, and is relayed to the judge
+(talqin.api, on a GPU) through the line (judge.py, line.py). No big model, no PyTorch.
 
 Run:  uvicorn talqin.core.app:app   (deploy/README.md; the data from `python -m talqin.core.export`)
 
@@ -12,7 +12,7 @@ Run:  uvicorn talqin.core.app:app   (deploy/README.md; the data from `python -m 
   GET /v1/riwayat/{id}/quran              the text to show
   GET /v1/riwayat/{id}/sounds             the Quran as sounds, for following
   GET /v1/files/stream/{version}/{name}   the streaming model's files (an address never changes: cached for good)
-  WS  /v1/riwayat/{id}/recite             one recitation followed here, or relayed to the judge (docs/protocol.md)
+  WS  /v1/riwayat/{id}/recite             a recitation to check, relayed to the judge (docs/protocol.md)
   .../v1/me/...                           each signed-in reader's progress (accounts.py) and shared recordings
   GET /v1/email-domains                   the email providers an email-and-password account may use (email_rules.py)
   .../v1/staff/...                        for the dashboard: what changed, the recordings' audio (recordings.py)
@@ -26,7 +26,6 @@ import asyncio
 import json
 import os
 import re
-import threading
 from contextlib import asynccontextmanager
 
 import psycopg
@@ -39,11 +38,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from .. import config
 from ..riwayat import served
 from ..stream import StreamModel
-from ..web import AUDIO, allowed, packed, pcm, send_packed
+from ..web import AUDIO, allowed, packed, send_packed
 from . import accounts, devices, email_rules, home, judge, limits, mistakes, plans, recordings, reports, staff, tafsir
-from .hearing import recognizer
-from .session import MAX_LATE, FollowSession
-from .sounds import Sounds, SoundsLocator
 
 FILES = "/v1/files/"  # the streaming model's files: never compressed, cached for good
 WEBSITE = os.environ.get("TALQIN_WEBSITE", "https://talqin.app")
@@ -66,12 +62,8 @@ class Core:
         folder = config.DATA / riwayah.id / "core"
         quran = json.load(open(folder / "quran.json", encoding="utf-8"))
         data = json.load(open(folder / "sounds.json", encoding="utf-8"))
-        self.sounds = Sounds(data)
-        self.loc = SoundsLocator(self.sounds)
-        self.sura = [w[1] for w in quran["words"]]
-        self.ayah = [w[2] for w in quran["words"]]
         self.stream = StreamModel(riwayah.stream_dir(), set(data["chars"]))
-        self.recognizer = recognizer(self.stream.dir)
+        self.version = data["version"]
         self.answers = {"quran": packed(quran), "sounds": packed(data)}
 
     def info(self, mistakes=False):
@@ -94,7 +86,7 @@ def core(rid):
 async def lifespan(app):
     for r in served():
         c = cores[r.id] = Core(r)
-        print(f"ready: {r.id}, streaming model {c.stream.name}, sounds {c.sounds.version}", flush=True)
+        print(f"ready: {r.id}, streaming model {c.stream.name}, sounds {c.version}", flush=True)
     accounts.open_db()
     print(f"accounts: {'kept' if accounts.pool else 'not kept (no TALQIN_DATABASE)'}", flush=True)
     yield
@@ -199,7 +191,6 @@ def create_app():
             return
         try:
             await socket.accept()
-            loop = asyncio.get_running_loop()
             lock = asyncio.Lock()
 
             async def say_text(text):
@@ -209,16 +200,8 @@ def create_app():
             async def say(msg):
                 await say_text(json.dumps(msg, ensure_ascii=False))
 
-            def send(msg):  # from the follow session's thread
-                try:
-                    asyncio.run_coroutine_threadsafe(say(msg), loop).result(timeout=10)
-                except Exception:  # the app went away
-                    pass
-
-            session = FollowSession(cores[rid], send)
-            threading.Thread(target=session.run, daemon=True).start()
             # an app's control messages: its place a few times a second at most (30 a second after 200 at once)
-            await route(socket, session.inbox, judge.Relay(rid, say, say_text), limits.Pace(),
+            await route(socket, say, judge.Relay(rid, say, say_text), limits.Pace(),
                         texts=limits.Pace(rate=30, burst=200))
         finally:
             sockets.give_back(addr)
@@ -229,12 +212,12 @@ def create_app():
 MAX_TEXT = 64 * 1024  # a control message's size (the start message carries the sign-in: about 2 KB)
 
 
-async def route(socket, inbox, relay, pace=None, texts=None):
-    """The app's messages, each to its recitation: the judge's (relay) for one that checks mistakes, else this
-    server's follow session (its inbox: ("control", message), ("audio", float32 samples), then ("close", None)).
-    Audio faster than pace allows ends the connection (1008), and so does more audio waiting to be followed than
-    MAX_LATE seconds (1013: the server is too busy); a message that is not a JSON object is let go. Control messages
-    bigger than MAX_TEXT, or more of them than texts allows (a Pace counting messages), end it too (1008)."""
+async def route(socket, say, relay, pace=None, texts=None):
+    """The app's messages, to the judge (relay) while it checks a recitation. One that is not to be checked is not
+    followed here (the devices follow by themselves): said ("device-only"), and so is checking closed or not for this
+    app ("mistakes-unavailable"). What comes with no recitation going on is let go, and so is a message that is not a
+    JSON object. Audio faster than pace allows ends the connection (1008), and so do control messages bigger than
+    MAX_TEXT, or more of them than texts allows (a Pace counting messages)."""
     int16 = False
     try:
         while True:
@@ -247,13 +230,6 @@ async def route(socket, inbox, relay, pace=None, texts=None):
                     break
                 if relay.on:
                     await relay.audio(msg["bytes"])
-                elif getattr(inbox, "late", 0) > MAX_LATE:  # this server cannot keep up: not kept without end
-                    await socket.close(code=1013)
-                    break
-                elif hasattr(inbox, "put_audio"):
-                    inbox.put_audio(pcm(msg["bytes"], int16))
-                else:
-                    inbox.put(("audio", pcm(msg["bytes"], int16)))
             elif msg.get("text"):
                 if len(msg["text"]) > MAX_TEXT or (texts is not None and not texts.take(1)):
                     await socket.close(code=1008)  # no app sends such messages: each is read and kept here
@@ -267,17 +243,14 @@ async def route(socket, inbox, relay, pace=None, texts=None):
                 if control.get("type") == "start":
                     await relay.end()  # a new recitation: a checking one before it is over
                     int16 = control.get("audio") == "int16"  # missing: float32, as apps sent before
-                    if control.get("check") and await relay.begin(control) != "no":
-                        inbox.put(("control", {"type": "rest"}))  # a recitation the follow session had ends, unsaid
-                        continue
-                    inbox.put(("control", control))
+                    if not control.get("check"):
+                        await say({"type": "error", "message": "device-only"})
+                    elif await relay.begin(control) == "no":
+                        await say({"type": "error", "message": "mistakes-unavailable"})
                 elif relay.on:
                     await relay.control(control)
-                else:
-                    inbox.put(("control", control))
     finally:
         await relay.end()
-        inbox.put(("close", None))
 
 
 app = create_app()

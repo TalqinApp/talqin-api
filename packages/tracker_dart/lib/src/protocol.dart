@@ -306,7 +306,6 @@ abstract final class ClientMessage {
       };
   static Map<String, dynamic> stop() => {'type': 'stop'};
   static Map<String, dynamic> seek(int word) => {'type': 'seek', 'word': word};
-  static Map<String, dynamic> serverTracks() => {'type': 'tracker', 'device': false};
 }
 
 /// GET /v1/riwayat/{id}/quran: what the app needs to show the Mushaf.

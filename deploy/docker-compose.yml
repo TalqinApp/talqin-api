@@ -8,7 +8,7 @@ services:
       dockerfile: deploy/Dockerfile
     restart: unless-stopped
     environment:
-      WORKERS: ${WORKERS:-4}  # one process per core it may use; each follows many recitations
+      WORKERS: ${WORKERS:-4}  # one process per core it may use
       TALQIN_ORIGINS: ${TALQIN_ORIGINS:-https://talqin.app}  # web pages allowed to call the API
       TALQIN_WEBSITE: ${TALQIN_WEBSITE:-https://talqin.app}
       TALQIN_MIN_APP: ${TALQIN_MIN_APP:-0.2.0}

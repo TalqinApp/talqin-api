@@ -166,8 +166,6 @@ def clean_control(msg):
     if t == "place" and a_number(msg.get("t")) and a_word(msg.get("w0")) and a_word(msg.get("w1")):
         return {"type": "place", "t": msg["t"], "w0": msg["w0"], "w1": msg["w1"],
                 **({"found": True} if msg.get("found") is True else {})}
-    if t == "tracker" and msg.get("device") is False:
-        return {"type": "tracker", "device": False}
     return None
 
 
@@ -181,7 +179,7 @@ class Relay:
 
     async def begin(self, start):
         """A start message with "check": true. Returns "relayed" (this recitation is the judge's now), "answered" (the
-        app was told why not) or "no" (for the follow session, as before: it answers "mistakes-unavailable")."""
+        app was told why not) or "no" (no checking here for this app: the route says "mistakes-unavailable")."""
         if not LINE:
             return "no"
         try:
