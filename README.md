@@ -4,11 +4,10 @@ AI Quran recitation recognition and mistake detection: the engine and the API th
 
 It runs the Talqin models and adds what is needed around them: pause detection, finding the place in the Quran, the mistake checker, and the API. The riwayah is a setting (`talqin/riwayat/`): Warsh, Azraq path, for now.
 
-Talqin is three repos:
+Talqin is two repos, side by side in one folder:
 
 - **talqin-api** (this one): the engine and the API, in Python, plus the on-device following: `@talqin/tracker` (`packages/tracker`, TypeScript, for the web page) and its Dart copy `talqin_tracker` (`packages/tracker_dart`, for the app).
-- **talqin-mobile**: the app, on phones and at web.talqin.app; it calls this API.
-- **talqin-mobile**: the phone app.
+- **talqin-app**: the app, on phones and at web.talqin.app; it calls this API.
 
 ## Two servers
 
@@ -76,7 +75,7 @@ Talqin is three repos:
    ./run.sh
    ```
 
-   The API answers at http://localhost:8000, and lists its addresses at http://localhost:8000/docs. For the app, run talqin-mobile with this address (see its README).
+   The API answers at http://localhost:8000, and lists its addresses at http://localhost:8000/docs. For the app, run talqin-app with this address (see its README).
 
 The first start takes a few minutes: it builds the Quran index (`data/warsh/index.json`). Later starts take a few seconds.
 
@@ -170,7 +169,7 @@ Every message is described in `docs/protocol.md`, and FastAPI shows the addresse
 By default only the computer that runs it can reach the API. Start it with `./run.sh --network` to open it to the other devices on your network too. It prints its address there, like http://192.168.1.100:8000.
 
 - The firewall must let port 8000 in. With ufw on Linux: `sudo ufw allow 8000/tcp`.
-- The app on another device needs the API's address (talqin-mobile: `--dart-define=TALQIN_API=...`), and a web page at another address needs `TALQIN_ORIGINS` here.
+- The app on another device needs the API's address (talqin-app: `--dart-define=TALQIN_API=...`), and a web page at another address needs `TALQIN_ORIGINS` here.
 - Browsers allow the microphone only on https, or on the computer itself (localhost). For the microphone on other devices, put the page and the API behind a reverse proxy that serves them over https (for example Nginx Proxy Manager or Caddy), with WebSocket support turned on.
 - There is no login: anyone who can reach this computer on port 8000 can use the API. Use it on a network you trust, or through a VPN.
 

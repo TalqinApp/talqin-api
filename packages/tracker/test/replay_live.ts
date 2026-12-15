@@ -3,7 +3,7 @@
 // tracker (src/tracker.ts) moves the marker, finds the ayah and places the phrases. Scored against the true
 // words of every clip (from the reviewed clip timings).
 // Run from packages/tracker/:  npm run test:live -- <sherpa-onnx runtime dir> <model dir> <bundle dir> [auto]
-//   (the runtime: talqin-mobile's web/ear/sherpa-onnx; the model: a streaming model folder, as ./run.sh --stream takes)
+//   (the runtime: talqin-app's web/ear/sherpa-onnx; the model: a streaming model folder, as ./run.sh --stream takes)
 //   bundle: sounds.json (/v1/riwayat/{id}/sounds), words.json ({sura, ayah} of every word), recordings.json
 //   ([{name, seconds, first, truth: [{start, end, t0, t1}]}]) and <name>.f32 (16 kHz float32 audio) for each.
 //   auto: the place is not given (find it first), else the recitation starts at its first word, as picked on the page.

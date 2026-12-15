@@ -1,6 +1,6 @@
 // The marker as a reader sees it, on recorded recitations: the tracker (src/tracker.ts, as the phone runs it) fed the
 // sounds the model heard (test/record_hearing.ts), and its messages fed to the marker (src/steady.ts) and to the words
-// shown, as the app does (talqin-mobile's recitation.dart). Scored against the reviewed timings of every clip:
+// shown, as the app does (talqin-app's recitation.dart). Scored against the reviewed timings of every clip:
 //   right   the marker on a word said in the last 3 s (give or take one), share of the time
 //   behind  seconds the marker was more than 6 words behind the reciter; frozen: the longest such stretch
 //   backs   times the marker went back more than 2 words where the reciter did not

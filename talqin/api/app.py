@@ -1,4 +1,4 @@
-"""The web server of the Talqin API (routes.py). The app (talqin-mobile, also web.talqin.app) runs apart.
+"""The web server of the Talqin API (routes.py). The app (talqin-app, also web.talqin.app) runs apart.
 
 Run:  ./run.sh   (README.md); the API's own page at /docs, the WebSocket messages in docs/protocol.md.
 Settings: JUDGE_ALLOW (the judge for core: the only addresses it answers, like 10.0.0.1,10.0.0.2,127.0.0.1; none:

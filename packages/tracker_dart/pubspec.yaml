@@ -1,7 +1,7 @@
 name: talqin_tracker
 description: >-
   Follow a Quran recitation on the device: the streaming model's sounds placed in the Quran by the same search as the
-  Talqin API (the Dart copy of @talqin/tracker, for talqin-mobile).
+  Talqin API (the Dart copy of @talqin/tracker, for talqin-app).
 version: 0.1.0
 publish_to: none
 
