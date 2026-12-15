@@ -1,21 +1,22 @@
 """The home server's copies. It keeps every shared recording and the backups (deploy/private/pull.py, three times a day);
-this small server keeps the recordings' audio only while it has room for it. Home reads here what changed, downloads
-the pieces it lacks, and confirms each recording by its files' SHA-256; only audio confirmed so is ever let go here.
+this small server keeps a recording's audio only until both other copies are sure. Home reads here what changed, downloads
+the pieces it lacks, and confirms each recording by its files' SHA-256; then puts it in the private storage on Hugging
+Face and confirms that too. Only audio confirmed in both places is ever let go here.
 
   GET  /v1/home/feed?after=N           as /v1/staff/feed, the recordings only: recording, recording_gone, publish,
                                        reader_gone (their account deleted: what they left is not theirs any more)
   GET  /v1/home/audio/{id}/{n}.flac    a piece's audio
-  POST /v1/home/saved                  {"id", "pieces": {"0": sha256, ...}}: what home has of it now
+  POST /v1/home/saved                  {"id", "pieces": {"0": sha256, ...}, "hf": false}: what home has of it now
+                                       (hf: these same files are on Hugging Face too)
                                        -> {"saved": true} | {"saved": false, "wrong": [pieces missing or different]}
                                         | {"gone": true} (no such recording any more: the feed says so too)
   POST /v1/home/done                   {"recordings", "free_gb", "backups": {name: newest file}, "problems": [...]}:
                                        a pull ended (deploy/watch.sh tells on Discord when none has for a day, or
                                        when one had problems)
 
-make_room(): the recorder calls it at each run. With less than KEEP_FREE_GB (8.5) free on the disk, the oldest
-recordings' audio goes until there is that much again; nothing home has not confirmed goes (then watch.sh tells that
-the disk is getting full, at 8 GB).
-Settings: TALQIN_HOME_TOKEN (home's key: long and random; none: no home server), KEEP_FREE_GB.
+let_go(): the recorder calls it at each run. The audio of every recording confirmed in both places goes from here;
+nothing else ever does (home or Hugging Face away for long: it stays, and watch.sh tells when the disk is getting full).
+Settings: TALQIN_HOME_TOKEN (home's key: long and random; none: no home server).
 """
 import hashlib
 import hmac
@@ -30,12 +31,12 @@ from pydantic import BaseModel, Field
 from . import accounts, recordings
 
 TOKEN = os.environ.get("TALQIN_HOME_TOKEN", "")
-KEEP_FREE = float(os.environ.get("KEEP_FREE_GB", "8.5")) * 1e9
 SHA = re.compile(r"^[0-9a-f]{64}$")
 
 accounts.more_schema.append("""
 alter table recordings add column if not exists home_at timestamptz;  -- home has its audio, as it is here
-alter table recordings add column if not exists audio_gone timestamptz;  -- let go here for room (home has it)
+alter table recordings add column if not exists hf_at timestamptz;  -- and so has the private storage on Hugging Face
+alter table recordings add column if not exists audio_gone timestamptz;  -- let go here (both have it)
 create table if not exists home_pulls (at timestamptz primary key default now(), data jsonb not null);
 """)
 
@@ -69,6 +70,7 @@ def audio(rid: str, n: int):
 class Saved(BaseModel):
     id: str
     pieces: dict[str, str] = Field(max_length=recordings.MAX_PIECES)
+    hf: bool = False
 
 
 @router.post("/saved", dependencies=[Depends(home)])
@@ -90,7 +92,10 @@ def saved(body: Saved):
                 here = None  # not here: nothing to compare with, so never confirmed
             if here is None or body.pieces.get(str(p["n"])) != here:
                 wrong.append(p["n"])
-        conn.execute("update recordings set home_at = case when %s then now() end where id = %s", (not wrong, body.id))
+        ok = not wrong
+        conn.execute("""update recordings set home_at = case when %s then now() end,
+                               hf_at = case when %s then now() when %s then hf_at end where id = %s""",
+                     (ok, ok and body.hf, ok, body.id))
     return {"saved": False, "wrong": wrong} if wrong else {"saved": True}
 
 
@@ -110,23 +115,13 @@ def done(body: Done):
     return {"waiting": waiting}  # recordings home has not confirmed
 
 
-def free():
-    recordings.DIR.mkdir(parents=True, exist_ok=True)
-    return shutil.disk_usage(recordings.DIR).free
-
-
-def make_room():
-    """The oldest confirmed recordings' audio let go while the disk has less than KEEP_FREE_GB: how many."""
-    n = 0
-    while free() < KEEP_FREE:
-        with accounts.pool.connection() as conn:
-            row = conn.execute("""update recordings set audio_gone = now() where id = (
-                                      select id from recordings
-                                      where state = 'done' and home_at is not null and audio_gone is null
-                                      order by created limit 1 for update skip locked)
-                                  returning id""").fetchone()
-            if row is None:
-                break
-            shutil.rmtree(recordings.files_of(row[0]), ignore_errors=True)
-        n += 1
-    return n
+def let_go():
+    """The audio of every recording confirmed in both places let go here: how many recordings."""
+    with accounts.pool.connection() as conn:
+        rows = conn.execute("""update recordings set audio_gone = now()
+                               where state = 'done' and home_at is not null and hf_at is not null
+                                 and audio_gone is null
+                               returning id""").fetchall()
+    for (rid,) in rows:  # once it is written that it went
+        shutil.rmtree(recordings.files_of(rid), ignore_errors=True)
+    return len(rows)

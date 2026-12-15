@@ -91,20 +91,21 @@ def test_confirmed_only_when_every_piece_is_the_same(client):
     assert say({}, "../etc").status_code == 422
 
 
-def test_room_is_made_of_confirmed_audio_only(client, monkeypatch):
+def test_only_audio_confirmed_in_both_places_is_let_go(client):
     for k in (1, 2, 3, 4):
         keep(k)
+    pieces = {"0": sha(b"one"), "1": sha(b"two")}
+    say = lambda k, **more: client.post(  # noqa: E731
+        "/v1/home/saved", json={"id": rid(k), "pieces": pieces, **more}, headers=KEY).json()["saved"]
+    assert say(1)  # at home only: never let go
     for k in (2, 3, 4):
-        pieces = {"0": sha(b"one"), "1": sha(b"two")}
-        assert client.post("/v1/home/saved", json={"id": rid(k), "pieces": pieces}, headers=KEY).json()["saved"]
+        assert say(k, hf=True)
+    assert say(2)  # said again without Hugging Face: still there
     here = lambda: [k for k in (1, 2, 3, 4) if recordings.files_of(rid(k)).exists()]  # noqa: E731
-    monkeypatch.setattr(home, "free", lambda: 9e9)
-    assert home.make_room() == 0 and here() == [1, 2, 3, 4]
-    monkeypatch.setattr(home, "free", lambda: 9e9 if len(here()) < 4 else 8e9)  # one is enough
-    assert home.make_room() == 1 and here() == [1, 3, 4]  # the oldest home has; the first was never confirmed
+    assert home.let_go() == 3 and here() == [1]  # the first is at home only
+    assert home.let_go() == 0
     r = client.get(f"/v1/home/audio/{rid(2)}/0.flac", headers=KEY)
     assert r.status_code == 410
     assert client.get(f"/v1/home/audio/{rid(9)}/0.flac", headers=KEY).status_code == 404
     assert client.post("/v1/home/saved", json={"id": rid(2), "pieces": {}}, headers=KEY).json() == {"saved": True}
-    monkeypatch.setattr(home, "free", lambda: 1e9)  # never enough: all that home has, never the first
-    assert home.make_room() == 2 and here() == [1]
+    assert say(1, hf=True) and home.let_go() == 1 and here() == []

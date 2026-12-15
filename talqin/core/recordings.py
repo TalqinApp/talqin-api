@@ -16,7 +16,7 @@ the stray sound the model writes where its audio starts). The dashboard
   PUT    /v1/devices/{device}/publish    the same for a guest's recordings from that install
   GET    /v1/staff/feed?after=N          what changed after N, in order: reader, reader_gone, recording,
                                          recording_gone, publish (the dashboard's key: TALQIN_STAFF_TOKEN)
-  GET    /v1/staff/audio/{id}/{n}.flac   a piece's audio (410: let go here for room, the home server has it: home.py)
+  GET    /v1/staff/audio/{id}/{n}.flac   a piece's audio (410: let go here, Hugging Face and home have it: home.py)
 
 meta: {"riwayah", "mode", "app", "tracking", "at", "device" (the install's id), "publish" (true: agreed),
        "screen" (where it was recited: quran, lesson, review, challenge, find, demo), "context" (a few short values
@@ -600,7 +600,7 @@ def work_one(cutters):
         return True
     with accounts.pool.connection() as conn:
         conn.execute("select pg_advisory_xact_lock(7172)")  # the publish choice read as the feed will tell it
-        done = conn.execute("""update recordings set state = 'done', data = %s, home_at = null, audio_gone = null
+        done = conn.execute("""update recordings set state = 'done', data = %s, home_at = null, hf_at = null, audio_gone = null
                                where id = %s and state = 'new'
                                returning uid, publish""", (Jsonb({"pieces": pieces}), rid)).fetchone()
         if done is not None:
@@ -620,7 +620,7 @@ def work_one(cutters):
 def work():
     """Everything waiting cut, then done: the server runs it every few minutes (docker-compose.yml's recorder), so the
     model is in memory only while there is something to cut."""
-    from . import home, mistakes  # the saved mistakes: older than their days, let go here; home: room on the disk
+    from . import home, mistakes  # the saved mistakes: older than their days, let go here; home: what both other copies have
     accounts.open_db()
     if accounts.pool is None:
         raise SystemExit("set TALQIN_DATABASE")
@@ -636,9 +636,9 @@ def work():
         n += 1
     if n:
         print(f"recordings: {n} done in {time.time() - t0:.0f} s", flush=True)
-    n = home.make_room()
+    n = home.let_go()
     if n:
-        print(f"recordings: the audio of {n} let go for room (home has it)", flush=True)
+        print(f"recordings: the audio of {n} let go (home and Hugging Face have it)", flush=True)
     accounts.close_db()
 
 

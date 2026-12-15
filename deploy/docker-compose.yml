@@ -49,7 +49,6 @@ services:
         done
     environment:
       RECORDER_EVERY: ${RECORDER_EVERY:-900}
-      KEEP_FREE_GB: ${KEEP_FREE_GB:-8.5}  # less free: the oldest audio goes, if the home server has it (home.py)
       TALQIN_DATABASE: postgresql://talqin:${DB_PASSWORD:?set DB_PASSWORD in deploy/.env}@db/talqin
       RECORDINGS_DIR: /data/recordings
       MISTAKES_DIR: /data/mistakes  # the reports' sounds; the saved mistakes are let go each hour (mistakes.py)
