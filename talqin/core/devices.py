@@ -23,7 +23,7 @@ SCHEMA = """
 create table if not exists devices (
   id text primary key,
   uid text references readers on delete set null,  -- the reader last signed in on it
-  platform text not null,  -- android, ios, web
+  platform text not null,  -- android, ios, web, windows, linux
   os text not null default '',  -- the system's version, or the browser
   app text not null default '',  -- the app's version
   ear text not null default '',  -- the model on the device: ready, slow (the server follows), error, off, loading
@@ -39,7 +39,7 @@ alter table devices add column if not exists seconds real not null default 0;  -
 accounts.more_schema.append(SCHEMA)
 
 ID = re.compile(r"^[0-9a-f]{32}$")
-PLATFORMS = {"android", "ios", "web"}
+PLATFORMS = {"android", "ios", "web", "windows", "linux"}
 EARS = {"ready", "slow", "error", "off", "loading", "starting"}
 NEW_PER_HOUR_ADDRESS = 20  # new devices one internet address may add in an hour (each API worker): not made up ones
 _new = {}  # an address -> when it added new devices this hour
