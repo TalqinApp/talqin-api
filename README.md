@@ -1,8 +1,36 @@
-# Talqin API
+<p align="center">
+  <img src="docs/images/logo.png" width="110" alt="The Talqin logo">
+</p>
+<h1 align="center">Talqin API</h1>
+<p align="center"><b>The engine that listens to a Quran recitation, finds its place, and checks every word.</b></p>
 
-The engine and the server of Talqin, which follows a Quran recitation word by word and finds its mistakes, with AI. The
-app is [talqin-app](https://github.com/TalqinApp/talqin-app). The riwayah is Warsh from Nafi, by the path of al-Azraq,
-for now.
+<p align="center">
+  <a href="https://github.com/TalqinApp/talqin-api/stargazers"><img src="https://img.shields.io/github/stars/TalqinApp/talqin-api?style=flat-square&color=047857" alt="Stars"></a>
+  <a href="https://github.com/TalqinApp/talqin-api/commits"><img src="https://img.shields.io/github/last-commit/TalqinApp/talqin-api?style=flat-square&color=047857" alt="Last commit"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-047857?style=flat-square" alt="Licence: AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11">
+  <img src="https://img.shields.io/badge/Dart-tracker-0175C2?style=flat-square&logo=dart" alt="A tracker in Dart">
+  <img src="https://img.shields.io/badge/TypeScript-tracker-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="A tracker in TypeScript">
+</p>
+
+<p align="center">
+  <a href="https://talqin.app">Website</a> ·
+  <a href="https://github.com/TalqinApp/talqin-app">The app</a> ·
+  <a href="docs/protocol.md">Protocol</a> ·
+  <a href="https://huggingface.co/TalqinApp">Models and data (Hugging Face)</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/following.gif" width="330" alt="Surah Al-Fatihah recited in the app: the words are marked as they are said">
+</p>
+
+Talqin is a free and open source app that follows a Quran recitation word by word and finds its mistakes, with AI. It
+runs on Android, Windows and Linux: [talqin-app](https://github.com/TalqinApp/talqin-app). This repository is what is
+behind it. The riwayah is Warsh from Nafi, by the path of al-Azraq, for now.
+
+- **Follows** a reciter word by word, on their own device: pauses, repeats and jumps too.
+- **Finds** an ayah anywhere in the Quran from a few words.
+- **Checks** each word: missing, wrong letter, wrong tashkeel, or unsure.
 
 ## What is here
 
@@ -17,7 +45,8 @@ for now.
 | `deploy/` | Running the public server with Docker |
 
 Following and finding an ayah run on the reader's own phone or browser, with a small model (26 MB): the voice does not
-leave it. Only mistake detection sends the voice to the server, which passes it to the judging server.
+leave it, unless the reader agrees to share recordings to improve the models. Mistake detection sends the voice to the
+server, which passes it to the judging server.
 
 ## Run the public server
 
