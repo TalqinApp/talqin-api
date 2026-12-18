@@ -17,8 +17,8 @@ Arabic, and to carry no advertisements. The model itself is not in this reposito
 
 Not ours, each under its own terms
 
-- The Warsh text of the Quran (data/warsh): King Fahd Glorious Quran Printing Complex, https://qurancomplex.gov.sa. The
-  text of the Quran is not to be changed.
+- The Warsh text of the Quran (data/warsh): King Fahd Glorious Quran Printing Complex, https://qurancomplex.gov.sa/fonts,
+  version 2.1. The text of the Quran is not to be changed.
 - The tafsirs (data/tafsir): the Tafsir MCP database of the Tafsir Center for Quranic Studies, https://tafsir.net,
   Creative Commons Attribution 4.0 International, https://creativecommons.org/licenses/by/4.0/. Changes: cut by surah and
   moved to the numbering of the Warsh text.

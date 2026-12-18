@@ -134,7 +134,9 @@ oral transmission (mushafahah).
   word
 - [Silero VAD](https://github.com/snakers4/silero-vad), [edlib](https://github.com/Martinsos/edlib),
   [icefall](https://github.com/k2-fsa/icefall), PyTorch, Transformers, FastAPI
-- The Quran's text: [King Fahd Glorious Quran Printing Complex](https://qurancomplex.gov.sa)
+- The Quran's text: the Warsh text of the [King Fahd Glorious Quran Printing Complex](https://qurancomplex.gov.sa/fonts),
+  version 2.1, unchanged (`data/warsh/warsh-quran.json`). Keep to 2.1: version 3.0 writes some letters with other
+  characters, and the model, the trackers and the word timings are all built on 2.1
 - The tafsirs: [Tafsir Center for Quranic Studies](https://tafsir.net), CC BY 4.0
 
 ## Licence
