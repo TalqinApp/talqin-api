@@ -115,6 +115,6 @@ services:
 volumes:
   caddy_data:
   caddy_config:
-  db_data:  # the readers' progress: deploy/backup.sh copies it each night
+  db_data:  # the readers' progress: copy it off the server every day (deploy/README.md)
   recordings:  # the shared recordings (recordings.py)
   mistakes:  # the reports' sounds (reports.py; the saved mistakes are kept as text, in the database)

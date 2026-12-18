@@ -44,7 +44,7 @@ def fetch_health(url):
 
 
 def post_alert(webhook, text):
-    """A message to the Discord alerts channel (as deploy/alert.sh)."""
+    """A message to the Discord alerts channel (DISCORD_WEBHOOK_ALERTS)."""
     body = json.dumps({"content": text[:1900]}).encode()
     req = urllib.request.Request(webhook, body, {"Content-Type": "application/json", "User-Agent": "talqin-line"})
     urllib.request.urlopen(req, timeout=20).close()

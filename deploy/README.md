@@ -42,13 +42,10 @@ the judging model; commit them when they change.
 
 ## The readers' progress
 
-Kept in the `db_data` volume. Each night, a copy (compressed, the last 14 kept here), sent off the server: over SSH
-when `BACKUP_SSH`, `BACKUP_SSH_PORT` and `BACKUP_DIR` are set in `deploy/.env` (the last 30 kept there; this server's
-SSH key must be allowed there), and to R2 when rclone has an `r2` remote. A failure is told on Discord when
-`DISCORD_WEBHOOK_ALERTS` is set:
+Kept in the `db_data` volume. Copy it off the server every day, with your own script and schedule (cron); a copy is:
 
 ```bash
-crontab -e      # then:  30 3 * * * /opt/talqin-api/deploy/backup.sh >> /var/log/talqin-backup.log 2>&1
+docker compose -f deploy/docker-compose.yml exec -T db pg_dump -U talqin talqin | gzip > talqin-$(date +%F).sql.gz
 ```
 
 To put a copy back: `gunzip -c backups/talqin-<day>.sql.gz | docker compose -f deploy/docker-compose.yml exec -T db
