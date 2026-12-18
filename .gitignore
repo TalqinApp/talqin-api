@@ -21,3 +21,7 @@ models/
 *.log
 _mistakes/
 backups/
+
+# notes for AI coding agents, about this computer: never published
+AGENTS.md
+CLAUDE.md

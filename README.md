@@ -129,11 +129,13 @@ oral transmission (mushafahah).
 
 - [Muaalem](https://github.com/obadx/quran-muaalem) by obadx: the model that Talqin's big model was trained from
   ([muaalem-model-v3_2](https://huggingface.co/obadx/muaalem-model-v3_2)), and the
-  [recitations-segmenter](https://github.com/obadx/recitations-segmenter) by the same author
+  [recitations-segmenter](https://github.com/obadx/recitations-segmenter) by the same author, which cut the recordings
+  the models learned from
 - [Quranic Phonemizer](https://github.com/QUD-Technologies/quranic-phonemizer) by QUD Technologies: the sounds of every
   word
-- [Silero VAD](https://github.com/snakers4/silero-vad), [edlib](https://github.com/Martinsos/edlib),
-  [icefall](https://github.com/k2-fsa/icefall), PyTorch, Transformers, FastAPI
+- [Silero VAD](https://github.com/snakers4/silero-vad), [edlib](https://github.com/Martinsos/edlib) (its alignments
+  written again in the two trackers), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (the small model),
+  [icefall](https://github.com/k2-fsa/icefall) (which trained it), PyTorch, Transformers, FastAPI
 - The Quran's text: the Warsh text of the [King Fahd Glorious Quran Printing Complex](https://qurancomplex.gov.sa/fonts),
   version 2.1, unchanged (`data/warsh/warsh-quran.json`). Keep to 2.1: version 3.0 writes some letters with other
   characters, and the model, the trackers and the word timings are all built on 2.1

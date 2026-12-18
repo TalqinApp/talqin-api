@@ -16,6 +16,9 @@ A riwayah is named by its id: `warsh` for now (see `talqin/riwayat/`).
 | `GET /v1/files/stream/{version}/{name}` | The streaming model's files (`model.int8.onnx`, `tokens.txt`); a version never changes, so cache them for good |
 | `WS /v1/riwayat/{id}/recite` | One recitation (below) |
 | `GET /v1/config` | The production server (`talqin.core`): `{website, min_app}`, the oldest app version it still serves |
+| `GET /v1/files/tafsir/{version}/{tafsir}/{surah}` | The production server: a tafsir's surah, gzipped JSON, the ayahs numbered as Hafs counts them (`talqin/core/tafsir.py`); cache for good |
+| `GET /v1/email-domains` | The production server: `{domains}`, the email providers an email account may use (`talqin/core/email_rules.py`) |
+| `PUT /v1/devices/{id}` | The production server: what the app says of its device, for statistics (`talqin/core/devices.py`) |
 | `.../v1/me/...` | The production server: each signed-in reader's progress (below) |
 
 - `quran` and `sounds` are sent gzipped with an ETag: a client that has them already gets "304 not modified".
@@ -48,6 +51,22 @@ computer does it for everyone. `GET /v1/plans`, `POST /v1/me/launch` and `/v1/me
 | `GET /v1/me/mistakes/stats` | `{words: [{word, count}], kinds, letters: [{letter, count}], weeks: [{week, mistakes, per_100_words}]}` |
 | `DELETE /v1/me/mistakes` | All the saved mistakes |
 | `DELETE /v1/me` | Everything kept for the account (the app asks first when the reader deletes it) |
+
+## Shared recordings and reports (production server)
+
+Only with the reader's agreement, asked once in the app. A guest's install sends with its random id instead of a
+sign-in. The forms and limits are at the top of each file.
+
+| Address | Body / answer |
+|---|---|
+| `PUT /v1/me/recordings/{id}` | One recitation, a form: `meta` (JSON) and `audio` (16 kHz mono 16-bit WAV, at most 12 minutes) (`talqin/core/recordings.py`) |
+| `PUT /v1/devices/{device}/recordings/{id}` | The same from a guest |
+| `PUT /v1/me/publish`, `PUT /v1/devices/{device}/publish` | `{publish}`: whether the recordings may be published in an open dataset |
+| `DELETE /v1/me/recordings`, `DELETE /v1/devices/{device}/recordings` | All of them |
+| `POST /v1/me/reports` | A word the reader thinks was judged wrong, a form: `data` (JSON) and its `audio` (`talqin/core/reports.py`) |
+
+`/v1/staff/...` answers only the dashboard (its key, from its own address), and `/v1/home/...` only the computer that
+keeps the copies (its key): `talqin/core/staff.py`, `recordings.py`, `reports.py`, `devices.py`, `home.py`.
 
 ## A recitation: `WS /v1/riwayat/{id}/recite`
 

@@ -39,8 +39,9 @@ From this folder, after `npm install --no-bin-links` (the Python side from the r
 
 - `python packages/tracker/test/edlib_cases.py /tmp/cases.json`, then `npm run test:edlib -- /tmp/cases.json`: the
   alignments against Python's edlib, case by case (random and real).
-- `npm run test:follow -- sounds.json clips.jsonl out.jsonl`: the search on recorded hearing, clip by clip. The
-  training repo's `scripts/asr/test_following_device.py` prepares the files and compares it with the server's search.
+- `npm run test:follow -- sounds.json clips.jsonl out.jsonl`: the search on recorded hearing, clip by clip. The training
+  repository's (not public) `scripts/asr/test_following_device.py` prepares the files and compares it with the server's
+  search.
 - `npm run test:live -- <talqin-app>/web/ear/sherpa-onnx <streaming model folder> <bundle>`: the real WebAssembly model
   and the tracker on whole recordings, as a phone would run them (see the top of `test/replay_live.ts`).
 - `npm run test:trace -- <runtime dir> <model dir> <bundle> trace.jsonl`: what this tracker did on whole recordings,
@@ -48,6 +49,7 @@ From this folder, after `npm install --no-bin-links` (the Python side from the r
   against (see the top of `test/record_trace.ts`).
 - `npm run test:hearing -- <runtime dir> <model dir> <bundle>` once, then `npm run test:marker -- <bundle>`: the marker
   as a reader sees it, scored against the true words (right, behind, frozen, jumps back, time to find from a wrong
-  place, another surah offered, words left out shown as recited), in seconds for each change to the rules. The
-  training repo's `scripts/asr/make_tracker_bundle.py` makes the bundle (with a surah change and skipped phrases).
+  place, another surah offered, words left out shown as recited), in seconds for each change to the rules. The training
+  repository's (not public) `scripts/asr/make_tracker_bundle.py` makes the bundle (with a surah change and skipped
+  phrases).
 - `npm run typecheck`.
