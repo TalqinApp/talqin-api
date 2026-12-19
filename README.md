@@ -25,7 +25,8 @@
 </p>
 
 Talqin is a free and open source app that follows a Quran recitation word by word and finds its mistakes, with AI. It
-runs on Android, Windows, Linux and in a browser ([web.talqin.app](https://web.talqin.app)):
+runs on Android, Windows, Linux and in a browser ([web.talqin.app](https://web.talqin.app), or
+[webtalqin.pages.dev](https://webtalqin.pages.dev)):
 [talqin-app](https://github.com/TalqinApp/talqin-app). This repository is what is
 behind it. The riwayah is Warsh from Nafi, by the path of al-Azraq, for now.
 
