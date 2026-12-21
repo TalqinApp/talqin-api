@@ -25,7 +25,7 @@ this folder, after `dart pub get` once:
 - `dart run test/edlib_parity.dart cases.json`: the alignments against Python's edlib (cases from
   `../tracker/test/edlib_cases.py`): "all the same as edlib".
 - `dart run test/replay_follow.dart sounds.json clips.jsonl out.jsonl`: the search on recorded hearing, clip by clip.
-  The training repository's (not public) `scripts/asr/test_following_device.py` prepares the files and compares Python,
+  [talqin-asr](https://github.com/TalqinApp/talqin-asr)'s `scripts/asr/test_following_device.py` prepares the files and compares Python,
   TypeScript and Dart: 0 clips decided differently.
 - `dart run test/replay_trace.dart <bundle> trace.jsonl`: the live rules and the marker step by step against the
   TypeScript copy on whole recordings (the trace from `npm run test:trace` in `../tracker`): "all the same as the
