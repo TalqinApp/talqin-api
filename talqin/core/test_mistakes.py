@@ -1,4 +1,4 @@
-"""The saved mistakes (mistakes.py): the marked words kept as text (no audio), let go (days, how many), the
+"""The saved mistakes (mistakes.py): the marked words kept as text (no audio), let go (how many; by age only when set), the
 history, statistics and deletion. On a real PostgreSQL.
 
 Run:  TALQIN_TEST_DATABASE=postgresql://talqin:test@127.0.0.1:55432/talqin python -m pytest talqin/core/test_mistakes.py
@@ -69,7 +69,9 @@ def test_the_cap_and_the_days(db, monkeypatch):
     mistakes.save("a", "warsh", [item(2), item(3), item(4)])  # 4 kept would pass the cap: the oldest go
     with accounts.pool.connection() as conn:
         assert [w for (w,) in conn.execute("select word from mistakes where uid = 'a' order by id")] == [3, 4]
-        conn.execute("update mistakes set at = now() - interval '100 days' where word = 3")
+        conn.execute("update mistakes set at = now() - interval '1000 days' where word = 3")
+        assert mistakes.trim(conn) == 0, "never let go by age unless MISTAKES_DAYS is set"
+        monkeypatch.setattr(mistakes, "DAYS", 90)
         assert mistakes.trim(conn) == 1
         assert [w for (w,) in conn.execute("select word from mistakes order by id")] == [4]
 

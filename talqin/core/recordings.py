@@ -658,7 +658,7 @@ def work_one(cutters):
 def work():
     """Everything waiting cut, then done: the server runs it every few minutes (docker-compose.yml's recorder), so the
     model is in memory only while there is something to cut."""
-    from . import home, mistakes  # the saved mistakes: older than their days, let go here; home: what both other copies have
+    from . import home, mistakes  # the saved mistakes: older than their days (when set), let go here; home: what both other copies have
     accounts.open_db()
     if accounts.pool is None:
         raise SystemExit("set TALQIN_DATABASE")

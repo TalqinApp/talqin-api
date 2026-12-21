@@ -1,13 +1,14 @@
 """The saved mistakes: each word the judge marked (a letter or its tashkeel mistaken, or unsure, with the kind it
-may be), kept as text: the expected word, what was heard, and when. No audio is kept. Kept MISTAKES_DAYS days and at
-most MISTAKES_MAX per reader, the oldest going first; the reader can delete them all.
+may be), kept as text: the expected word, what was heard, and when. No audio is kept. The newest MISTAKES_MAX per
+reader are kept until the reader deletes them (or the account), the oldest going first; MISTAKES_DAYS, when set, lets
+go what is older too.
 
   GET    /v1/me/mistakes?before=<id>   the latest 100 (before id), newest first
   GET    /v1/me/mistakes/stats         the most mistaken words and letters, the kinds, and mistakes per 100 words
                                        checked, week by week
   DELETE /v1/me/mistakes               all of them
 
-Settings: MISTAKES_DAYS (90), MISTAKES_MAX (5000); MISTAKES_DIR (/data/mistakes) holds only the reports' sounds now
+Settings: MISTAKES_DAYS (0: never by age), MISTAKES_MAX (5000); MISTAKES_DIR (/data/mistakes) holds only the reports' sounds now
 (reports.py).
 """
 import difflib
@@ -23,7 +24,7 @@ from fastapi import APIRouter, Depends
 from . import accounts, limits
 
 DIR = Path(os.environ.get("MISTAKES_DIR", "/data/mistakes"))
-DAYS = int(os.environ.get("MISTAKES_DAYS", "90"))
+DAYS = int(os.environ.get("MISTAKES_DAYS", "0"))
 MAX = int(os.environ.get("MISTAKES_MAX", "5000"))
 MARKED = ("letter", "tashkeel", "unsure")
 MARKS = re.compile("[ؐ-ًؚ-ٰٟۖ-ۭ]")  # tashkeel and Quranic marks
@@ -70,9 +71,11 @@ def save(uid, riwayah, items):
 
 
 def trim(conn, uid=None):
-    """Let go what is older than DAYS (one reader, or everyone), and a reader's oldest beyond MAX."""
-    n = conn.execute("delete from mistakes where at < now() - %s and (%s::text is null or uid = %s)",
-                     (timedelta(days=DAYS), uid, uid)).rowcount
+    """Let go what is older than DAYS when it is set (one reader, or everyone), and a reader's oldest beyond MAX."""
+    n = 0
+    if DAYS > 0:
+        n = conn.execute("delete from mistakes where at < now() - %s and (%s::text is null or uid = %s)",
+                         (timedelta(days=DAYS), uid, uid)).rowcount
     if uid is not None:
         n += conn.execute("""delete from mistakes where id in (select id from mistakes where uid = %s
                              order by id desc offset %s)""", (uid, MAX)).rowcount
