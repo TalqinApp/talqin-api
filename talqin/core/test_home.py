@@ -81,7 +81,9 @@ def test_confirmed_only_when_every_piece_is_the_same(client):
     assert say({"0": sha(b"one"), "1": sha(b"cut sho")}).json() == {"saved": False, "wrong": [1]}
     assert client.post("/v1/home/done", json={"recordings": 1}, headers=KEY).json() == {"waiting": 1}
     assert say({"0": sha(b"one"), "1": sha(b"two")}).json() == {"saved": True}
-    assert client.post("/v1/home/done", json={"recordings": 1}, headers=KEY).json() == {"waiting": 0}
+    assert client.post("/v1/home/done", json={"recordings": 1, "hf_gb": 81.5}, headers=KEY).json() == {"waiting": 0}
+    with accounts.pool.connection() as conn:  # what the watch reads (talqin-deploy's watch.sh)
+        assert conn.execute("select data->>'hf_gb' from home_pulls order by at desc limit 1").fetchone() == ("81.5",)
     # a piece lost here: not confirmed any more, so what is left here is never let go
     (recordings.files_of(rid(1)) / "1.flac").unlink()
     assert say({"0": sha(b"one"), "1": sha(b"two")}).json() == {"saved": False, "wrong": [1]}

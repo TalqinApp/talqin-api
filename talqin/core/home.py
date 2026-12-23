@@ -1,4 +1,4 @@
-"""The home server's copies. It keeps every shared recording and the backups (a script of its own, three times a day);
+"""The home server's copies. It keeps every shared recording and the backups (a script of its own, six times a day);
 this small server keeps a recording's audio only until both other copies are sure. Home reads here what changed, downloads
 the pieces it lacks, and confirms each recording by its files' SHA-256; then puts it in the private storage on Hugging
 Face and confirms that too. Only audio confirmed in both places is ever let go here.
@@ -10,9 +10,9 @@ Face and confirms that too. Only audio confirmed in both places is ever let go h
                                        (hf: these same files are on Hugging Face too)
                                        -> {"saved": true} | {"saved": false, "wrong": [pieces missing or different]}
                                         | {"gone": true} (no such recording any more: the feed says so too)
-  POST /v1/home/done                   {"recordings", "free_gb", "backups": {name: newest file}, "problems": [...]}:
-                                       a pull ended (our watch tells when none has for a day, or
-                                       when one had problems)
+  POST /v1/home/done                   {"recordings", "free_gb", "hf_gb", "backups": {name: newest file}, "problems": [...]}:
+                                       a pull ended (our watch tells when none has for a day, when one
+                                       had problems, and when the private storage nears its 100 GB)
 
 let_go(): the recorder calls it at each run. The audio of every recording confirmed in both places goes from here;
 nothing else ever does (home or Hugging Face away for long: it stays, and our watch tells when the disk is getting full).
@@ -102,6 +102,7 @@ def saved(body: Saved):
 class Done(BaseModel):
     recordings: int = 0
     free_gb: float | None = None
+    hf_gb: float | None = None  # the private storage on Hugging Face, used
     backups: dict[str, str] = Field(default={}, max_length=10)
     problems: list[str] = Field(default=[], max_length=20)
 
