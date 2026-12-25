@@ -54,6 +54,11 @@ const int _awaySounds = 25; // ...off them only from this many (a few words fit 
 const double _nearMargin = 0.1; // this much (a refrain said on the page: not its look-alike in another surah)
 const int _firstLead = 3; // the place unknown: a place only when it fits this many sounds better than the next best (a
 // few words can fit two places a sound apart: الٓمٓ ذلك in 2:1 and الٓمٓ اللّه in 3:1)
+const int _ahead = 30; // a lesson: a place starts at most this many sounds past the reader's word (some five words the
+// model did not hear; a basmala's not counted; reading on from the reader's place catches up after more)
+// ...and _speechRate more for each second of speech heard and not placed since the reader's word last moved (the model
+// lost them for a while: they read on meanwhile; a pause adds nothing)
+const double _speechRate = 4;
 const int _nearBeat = 2; // ...and a place on the pages in view waits while one elsewhere fits this many sounds better
 // (the reader reciting another page)
 
@@ -177,6 +182,8 @@ class Tracker {
   int? _pos; // sound position where the reciter was (end of the last phrase placed)
   int? _lastWord; // the last word heard (sure)
   int? _shown; // the last word the marker showed
+  double _unplaced = 0; // seconds of speech heard, not placed, since the reader's word was _unplacedAt (_inOrder)
+  int? _unplacedAt;
   int? _guessed; // following: the word the marker jumped to as the voice came back
   double _guessedAt = double.negativeInfinity; // ...for the voice that came back at this second
   List<bool> _back = []; // did the reciter go back after each guess?
@@ -233,6 +240,8 @@ class Tracker {
     if (w != null) w = math.min(math.max(w, 0), s.nWords - 1);
     _pos = w != null ? s.wordStart[w] : null;
     _lastWord = _shown = w != null ? w - 1 : null;
+    _unplaced = 0;
+    _unplacedAt = null;
     _recent = [];
     _guessed = null;
     _home = w != null ? _sura[w] : null;
@@ -345,12 +354,13 @@ class Tracker {
         final tail = [for (final t in piece) if (t.t >= now - secs) t];
         q = _codes(tail);
         p = q.length >= 4 ? loc.follow(q, _pos!, within: _within) : null;
+        if (p != null && !_inOrder(p)) p = null; // a lesson: not past the next ayah
         if ((p != null && p.score >= 0.55 && p.maybe.isEmpty) || tail.length == piece.length) break;
       }
       if (p == null || p.score < 0.55 || p.maybe.isNotEmpty) {
         final all = _codes(piece);
         final r = all.length >= 4 ? loc.readOn(all, _pos!, within: _within) : null;
-        if (r != null && r.score >= _readOn) {
+        if (r != null && r.score >= _readOn && _inOrder(r)) {
           final fresh = _newest(piece, r.w1);
           if (fresh == _other) return now - _knownAt >= _lostS ? _search(now) : const [];
           _knownAt = now;
@@ -459,6 +469,7 @@ class Tracker {
       cands = cands.take(5).toList();
     }
     if (found == null) return _pos == null ? [Interim(candidates: [for (final c in cands) _candidate(c)])] : const [];
+    if (!_inOrder(found)) return const []; // a lesson: not past the next ayah
     if (_settled && _sura[found.w0] != home) {
       if (_offered || q.length < _elsewhereSounds || found.w1 - found.w0 + 1 < _elsewhereWords) return const [];
       _offered = true;
@@ -613,13 +624,28 @@ class Tracker {
     final out = <Message>[];
     if (heard.length >= 4) {
       final p = _judge(heard, msg);
-      if (p != null) out.addAll(_place(p.w0, p.w1));
+      if (p != null) {
+        out.addAll(_place(p.w0, p.w1));
+      } else if (special == null) {
+        // speech not placed: the reader may have read on (_inOrder)
+        final w = math.max(_lastWord ?? -1, _shown ?? -1);
+        if (_unplacedAt != w) {
+          _unplaced = 0;
+          _unplacedAt = w;
+        }
+        _unplaced += t1 - t0;
+      }
     }
     return opts.pieces ? [msg, ...out] : out;
   }
 
   Place? _judge(Uint8List q, Piece msg) {
     Place? place = _pos != null ? loc.follow(q, _pos!, within: _within) : null;
+    if (place != null && !_inOrder(place)) {
+      // a lesson, placed past the next ayah: the phrase read on from where the reader was, else not placed
+      final r = loc.readOn(q, _pos!, within: _within);
+      place = r != null && _inOrder(r) ? r : null;
+    }
     if ((place == null || place.score < 0.6) && !opts.find) {
       if (place != null && (place.score < 0.45 || q.length < 12)) place = null; // the app will give the place
     } else if (place == null || place.score < 0.6) {
@@ -634,6 +660,7 @@ class Tracker {
         stableSort<Place>(cands, (x, y) => _sign(y.score - x.score));
         cands = cands.take(5).toList();
       }
+      if (found != null && !_inOrder(found)) found = null; // a lesson: not past the next ayah
       msg.candidates = [for (final c in cands) _candidate(c)];
       if (found != null && (place == null || found.score >= place.score + 0.15)) {
         if (_settled && _sura[found.w0] != home) {
@@ -666,7 +693,7 @@ class Tracker {
         if (opts.find && other.length >= _elsewhereSounds && msg.elsewhere == null) {
           final found = _find(other).$1;
           if (found != null && _hasAyah(found) && found.w1 - found.w0 + 1 >= _elsewhereWords &&
-              (found.w1 < whole.w0 || found.w0 > whole.w1 + _backWords)) {
+              (found.w1 < whole.w0 || (found.w0 > whole.w1 + _backWords && _inOrder(found)))) {
             msg.elsewhere = _candidate(found);
           }
         }
@@ -709,6 +736,38 @@ class Tracker {
     _settled = true;
     if (_shown == null || _shown! < w1 || _shown! > w1 + 40) _shown = w1;
     return place;
+  }
+
+  /// A lesson (its ayahs given) is recited in order: a place starts at most [_ahead] sounds past the reader's word (more
+  /// after speech not placed: [_speechRate]), and no further on than the ayah after the one they are in. An ayah left out is a mistake, not a place to go to: the
+  /// marker waits, and an ayah further on that begins like the next one is not taken for it. Going back is always
+  /// followed.
+  bool _inOrder(Place p) {
+    if (_within == null) return true;
+    if (_lastWord == null && _shown == null) return true;
+    final w = math.max(_lastWord ?? -1, _shown ?? -1);
+    final n = s.nWords;
+    var e = w;
+    if (e >= 0) {
+      while (e + 1 < n && _sura[e + 1] == _sura[e] && _ayah[e + 1] == _ayah[e]) {
+        e++; // the rest of the ayah
+      }
+    }
+    // the next ayah (a basmala: with the surah's first ayah)
+    for (var k = 0; k < 2 && e + 1 < n; k++) {
+      final s0 = _sura[e + 1], a0 = _ayah[e + 1];
+      while (e + 1 < n && _sura[e + 1] == s0 && _ayah[e + 1] == a0) {
+        e++;
+      }
+      if (a0 != 0) break;
+    }
+    if (p.w0 > e) return false;
+    final room = _ahead + (_unplacedAt == w ? _speechRate * _unplaced : 0);
+    var ahead = 0; // the sounds of the words between (a basmala's not: it is never shown said)
+    for (var x = w + 1; x < p.w0 && ahead <= room; x++) {
+      if (s.isBasmala[x] == 0) ahead += s.wordLen[x];
+    }
+    return ahead <= room;
   }
 
   bool _hasAyah(Place p) {

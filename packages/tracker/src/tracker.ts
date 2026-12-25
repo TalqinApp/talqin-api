@@ -51,6 +51,11 @@ const AWAY_SOUNDS = 25 // ...off them only from this many (a few words fit many 
 const NEAR_MARGIN = 0.1 // this much (a refrain said on the page: not its look-alike in another surah)
 const FIRST_LEAD = 3 // the place unknown: a place only when it fits this many sounds better than the next best (a few
 // words can fit two places a sound apart: الٓمٓ ذلك in 2:1 and الٓمٓ اللّه in 3:1)
+const AHEAD = 30 // a lesson: a place starts at most this many sounds past the reader's word (some five words the model
+// did not hear; a basmala's not counted; reading on from the reader's place catches up after more)
+// ...and SPEECH_RATE more for each second of speech heard and not placed since the reader's word last moved (the model
+// lost them for a while: they read on meanwhile; a pause adds nothing)
+const SPEECH_RATE = 4
 const NEAR_BEAT = 2 // ...and a place on the pages in view waits while one elsewhere fits this many sounds better (the
 // reader reciting another page)
 
@@ -155,6 +160,8 @@ export class Tracker {
   private pos: number | null = null // sound position where the reciter was (end of the last phrase placed)
   private lastWord: number | null = null // the last word heard (sure)
   private shown: number | null = null // the last word the marker showed
+  private unplaced = 0 // seconds of speech heard, not placed, since the reader's word was unplacedAt (inOrder)
+  private unplacedAt: number | null = null
   private guessed: number | null = null // following: the word the marker jumped to as the voice came back
   private guessedAt = -Infinity // ...for the voice that came back at this second
   private back: boolean[] = [] // did the reciter go back after each guess?
@@ -213,6 +220,8 @@ export class Tracker {
     if (w !== null) w = Math.min(Math.max(w, 0), this.s.nWords - 1)
     this.pos = w !== null ? this.s.wordStart[w] : null
     this.lastWord = this.shown = w !== null ? w - 1 : null
+    this.unplaced = 0
+    this.unplacedAt = null
     this.recent = []
     this.guessed = null
     this.home = w !== null ? this.sura[w] : null
@@ -327,12 +336,13 @@ export class Tracker {
         const tail = piece.filter((t) => t.t >= now - secs)
         q = this.codes(tail)
         p = q.length >= 4 ? this.loc.follow(q, this.pos, this.within ?? undefined) : null
+        if (p !== null && !this.inOrder(p)) p = null // a lesson: not past the next ayah
         if ((p !== null && p.score >= 0.55 && !p.maybe.length) || tail.length === piece.length) break
       }
       if (p === null || p.score < 0.55 || p.maybe.length) {
         const all = this.codes(piece)
         const r = all.length >= 4 ? this.loc.readOn(all, this.pos, this.within ?? undefined) : null
-        if (r !== null && r.score >= READ_ON) {
+        if (r !== null && r.score >= READ_ON && this.inOrder(r)) {
           const fresh = this.newest(piece, r.w1)
           if (fresh === 'other') return now - this.knownAt >= LOST_S ? this.search(now) : []
           this.knownAt = now
@@ -433,6 +443,7 @@ export class Tracker {
       cands = [...cands, ...others].sort((x, y) => y.score - x.score).slice(0, 5)
     }
     if (found === null) return this.pos === null ? [{ type: 'interim', candidates: cands.map((c) => this.candidate(c)) }] : []
+    if (!this.inOrder(found)) return [] // a lesson: not past the next ayah
     if (this.settled && this.sura[found.w0] !== home) {
       if (this.offered || q.length < ELSEWHERE_SOUNDS || found.w1 - found.w0 + 1 < ELSEWHERE_WORDS) return []
       this.offered = true
@@ -572,12 +583,23 @@ export class Tracker {
     if (heard.length >= 4) {
       const p = this.judge(heard, msg)
       if (p) out.push(...this.place(p.w0, p.w1))
+      else if (!special) {
+        // speech not placed: the reader may have read on (inOrder)
+        const w = Math.max(this.lastWord ?? -1, this.shown ?? -1)
+        if (this.unplacedAt !== w) [this.unplaced, this.unplacedAt] = [0, w]
+        this.unplaced += t1 - t0
+      }
     }
     return this.opts.pieces ? [msg, ...out] : out
   }
 
   private judge(q: Uint8Array, msg: Extract<Out, { type: 'piece' }>): Place | null {
     let place: Place | null = this.pos !== null ? this.loc.follow(q, this.pos, this.within ?? undefined) : null
+    if (place !== null && !this.inOrder(place)) {
+      // a lesson, placed past the next ayah: the phrase read on from where the reader was, else not placed
+      const r = this.loc.readOn(q, this.pos!, this.within ?? undefined)
+      place = r !== null && this.inOrder(r) ? r : null
+    }
     if ((place === null || place.score < 0.6) && !this.opts.find) {
       if (place !== null && (place.score < 0.45 || q.length < 12)) place = null // the page will give the place
     } else if (place === null || place.score < 0.6) {
@@ -590,6 +612,7 @@ export class Tracker {
         found = far
         cands = [...cands, ...others].sort((x, y) => y.score - x.score).slice(0, 5)
       }
+      if (found && !this.inOrder(found)) found = null // a lesson: not past the next ayah
       msg.candidates = cands.map((c) => this.candidate(c))
       if (found && (place === null || found.score >= place.score + 0.15)) {
         if (this.settled && this.sura[found.w0] !== home) {
@@ -622,7 +645,7 @@ export class Tracker {
         if (this.opts.find && other.length >= ELSEWHERE_SOUNDS && msg.elsewhere === undefined) {
           const found = this.find(other)[0]
           if (found && this.hasAyah(found) && found.w1 - found.w0 + 1 >= ELSEWHERE_WORDS &&
-              (found.w1 < whole.w0 || found.w0 > whole.w1 + BACK_WORDS)) msg.elsewhere = this.candidate(found)
+              (found.w1 < whole.w0 || (found.w0 > whole.w1 + BACK_WORDS && this.inOrder(found)))) msg.elsewhere = this.candidate(found)
         }
       }
     }
@@ -655,6 +678,32 @@ export class Tracker {
     this.settled = true
     if (this.shown === null || this.shown < w1 || this.shown > w1 + 40) this.shown = w1
     return place
+  }
+
+  /** A lesson (its ayahs given) is recited in order: a place starts at most AHEAD sounds past the reader's word (more
+   * after speech not placed: SPEECH_RATE), and no further on than the ayah after the one they are in. An ayah left out
+   * is a mistake, not a place to go to: the marker waits, and an ayah further on that begins like the next one is not
+   * taken for it. Going back is always followed. */
+  private inOrder(p: Place): boolean {
+    if (this.within === null) return true
+    const w = Math.max(this.lastWord ?? -1, this.shown ?? -1)
+    if (this.lastWord === null && this.shown === null) return true
+    const { sura, ayah } = this
+    const n = this.s.nWords
+    let e = w
+    if (e >= 0) while (e + 1 < n && sura[e + 1] === sura[e] && ayah[e + 1] === ayah[e]) e++ // the rest of the ayah
+    // the next ayah (a basmala: with the surah's first ayah)
+    for (let k = 0; k < 2 && e + 1 < n; k++) {
+      const s0 = sura[e + 1]
+      const a0 = ayah[e + 1]
+      while (e + 1 < n && sura[e + 1] === s0 && ayah[e + 1] === a0) e++
+      if (a0 !== 0) break
+    }
+    if (p.w0 > e) return false
+    const room = AHEAD + (this.unplacedAt === w ? SPEECH_RATE * this.unplaced : 0)
+    let ahead = 0 // the sounds of the words between (a basmala's not: it is never shown said)
+    for (let x = w + 1; x < p.w0 && ahead <= room; x++) if (!this.s.isBasmala[x]) ahead += this.s.wordLen[x]
+    return ahead <= room
   }
 
   private hasAyah(p: Place): boolean {

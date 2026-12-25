@@ -8,7 +8,9 @@
 //   word, as with mistake detection (the server judging), as a lesson of its first 60 words (only they are
 //   searched; the recording goes on past them), and as a lesson's pass repeated: its first 20 words, the reciter sent
 //   back to the first one (seek) once the marker gets to the last, as the lesson's repeat step does (what they said
-//   before it is not heard again from there). After each piece of audio the trace also keeps where
+//   before it is not heard again from there), and as a review of the whole recording (a lesson of all its words, to
+//   its last reviewed word when recordings.json gives `truth`: recited in order, an ayah left out not followed).
+//   After each piece of audio the trace also keeps where
 //   the page's marker is (steady.ts, fed the tracker's messages as the page feeds them) and the words said it shows.
 import { readFileSync, writeFileSync } from 'fs'
 import { createRequire } from 'module'
@@ -48,7 +50,8 @@ const sounds = new Sounds(JSON.parse(readFileSync(join(bundle, 'sounds.json'), '
 const words = JSON.parse(readFileSync(join(bundle, 'words.json'), 'utf8')) as { sura: number[]; ayah: number[] }
 const tracker = new Tracker(sounds, new Locator(sounds), Uint8Array.from(words.sura), Uint16Array.from(words.ayah))
 const hearing = new Hearing(recognizer(rt, '/model.onnx', '/tokens.txt'), sounds)
-const recordings = JSON.parse(readFileSync(join(bundle, 'recordings.json'), 'utf8')) as { name: string; first: number }[]
+const recordings = JSON.parse(readFileSync(join(bundle, 'recordings.json'), 'utf8')) as
+  { name: string; first: number; truth?: { t1: number }[] }[]
 const MEMORIZE: TrackOptions = { find: true, jumps: false, pieces: false, places: true }
 
 const lines: string[] = []
@@ -58,8 +61,9 @@ for (const r of recordings) {
   // ...and as a lesson: only its first 60 words searched (the recording goes on past them)
   const lesson: [number, number] = [r.first, r.first + 59]
   const pass: [number, number] = [r.first, r.first + 19]
+  const whole: [number, number] = [r.first, r.truth?.length ? Math.max(...r.truth.map((c) => c.t1)) : r.first + 299]
   const runs = [['auto', null, ALONE, null], ['given', r.first, ALONE, null], ['memorize', null, MEMORIZE, null],
-    ['lesson', r.first, ALONE, lesson], ['again', r.first, ALONE, pass]] as const
+    ['lesson', r.first, ALONE, lesson], ['again', r.first, ALONE, pass], ['review', r.first, ALONE, whole]] as const
   for (const [how, word, opts, within] of runs) {
     hearing.begin()
     tracker.start(word, opts, within)
