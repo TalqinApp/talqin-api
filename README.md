@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/following.gif" width="330" alt="Surah Al-Fatihah recited in the app: the words are marked as they are said">
+  <img src="docs/images/check_mistakes.gif" width="330" alt="Following & Mistake detection">
 </p>
 
 Talqin is a free and open source app that follows a Quran recitation word by word and finds its mistakes, with AI. It
@@ -36,15 +36,15 @@ behind it. The riwayah is Warsh from Nafi, by the path of al-Azraq, for now.
 
 ## What is here
 
-| Folder | What it does |
-| --- | --- |
-| `talqin/` | The engine, in Python: hears a recitation, finds its place in the Quran, and checks every word |
-| `talqin/api/` | The judging server: mistake detection with the big model, on a GPU |
-| `talqin/core/` | The public server (`core.talqin.app`): the Quran's text, the small model's files, the readers' progress. No GPU |
-| `packages/tracker_dart/` | The tracker that follows the reciter on the device, for the app |
-| `packages/tracker/` | The same in TypeScript, for the browser |
-| `docs/protocol.md` | Every address and message |
-| `deploy/` | Running the public server with Docker |
+| Folder                   | What it does                                                                                                    |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `talqin/`                | The engine, in Python: hears a recitation, finds its place in the Quran, and checks every word                  |
+| `talqin/api/`            | The judging server: mistake detection with the big model, on a GPU                                              |
+| `talqin/core/`           | The public server (`core.talqin.app`): the Quran's text, the small model's files, the readers' progress. No GPU |
+| `packages/tracker_dart/` | The tracker that follows the reciter on the device, for the app                                                 |
+| `packages/tracker/`      | The same in TypeScript, for the browser                                                                         |
+| `docs/protocol.md`       | Every address and message                                                                                       |
+| `deploy/`                | Running the public server with Docker                                                                           |
 
 Following and finding an ayah run on the reader's own phone or browser, with a small model (26 MB): the voice does not
 leave it, unless the reader agrees to share recordings to improve the models. Mistake detection sends the voice to the
@@ -90,12 +90,12 @@ Start it:
 The first start takes a few minutes (it prepares the Quran's index). There is no login: whoever reaches this server can
 use it, so keep it off the internet.
 
-| Setting (environment) | What it does |
-| --- | --- |
-| `MODEL_DIR`, `STREAM_MODEL_DIR` | Other folders for the two models |
-| `TALQIN_RIWAYAT` | The riwayat to load (`warsh`) |
-| `TALQIN_ORIGINS` | The web pages allowed to call it, separated by commas |
-| `JUDGE_ALLOW` | The addresses it may answer (all, if not set) |
+| Setting (environment)           | What it does                                          |
+| ------------------------------- | ----------------------------------------------------- |
+| `MODEL_DIR`, `STREAM_MODEL_DIR` | Other folders for the two models                      |
+| `TALQIN_RIWAYAT`                | The riwayat to load (`warsh`)                         |
+| `TALQIN_ORIGINS`                | The web pages allowed to call it, separated by commas |
+| `JUDGE_ALLOW`                   | The addresses it may answer (all, if not set)         |
 
 ## How it works
 
