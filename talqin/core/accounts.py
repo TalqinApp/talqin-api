@@ -70,6 +70,7 @@ create table if not exists feed (
   kind text not null,
   ref text not null,
   data jsonb);
+create index if not exists feed_ref on feed (ref);  -- what it told of a reader or a recording, forgotten with them
 create table if not exists sessions (
   seq bigserial primary key,
   uid text not null references readers on delete cascade,
@@ -107,6 +108,11 @@ def open_db():
     with pool.connection() as conn:
         for schema in [SCHEMA, *more_schema]:
             conn.execute(schema)
+        # accounts deleted before the feed forgot them too (forget_in_feed): once
+        for (uid,) in conn.execute("""select g.uid from readers_gone g where not exists (select 1 from readers r where r.uid = g.uid)
+                                      and exists (select 1 from feed f where f.kind = 'reader' and f.ref = g.uid
+                                                  and f.data is not null)""").fetchall():
+            forget_in_feed(conn, uid)
         for uid, email in conn.execute("select uid, email from readers where email_key is null and email is not null").fetchall():
             conn.execute("update readers set email_key = %s where uid = %s", (email_rules.email_key(email), uid))
 
@@ -228,10 +234,16 @@ def add_sessions(body: Sessions, uid: str = Depends(reader)):
         rows.append((uid, sid, Jsonb(s)))
     limits.need_room(DISK)  # the disk nearly full: the database must never be the one to fill it
     with pool.connection() as conn, conn.cursor() as cur:
-        if cur.execute("select count(*) from sessions where uid = %s", (uid,)).fetchone()[0] + len(rows) > MAX_KEPT:
+        # one upload of a reader's at a time, until its commit: the numbers a sync reads after (get_sessions) come in
+        # the order they are committed, so a sync never goes past one committed later with a smaller number
+        cur.execute("select pg_advisory_xact_lock(hashtext('sessions:' || %s))", (uid,))
+        have = {i for (i,) in cur.execute("select id from sessions where uid = %s and id = any(%s)",
+                                          (uid, [r[1] for r in rows]))}
+        new = list({r[1]: r for r in rows if r[1] not in have}.values())  # sent again (an answer lost): not counted
+        if new and cur.execute("select count(*) from sessions where uid = %s", (uid,)).fetchone()[0] + len(new) > MAX_KEPT:
             raise HTTPException(413, "too many recitations kept")
-        cur.executemany("insert into sessions (uid, id, data) values (%s, %s, %s) on conflict (uid, id) do nothing", rows)
-    return {"saved": len(rows)}
+        cur.executemany("insert into sessions (uid, id, data) values (%s, %s, %s) on conflict (uid, id) do nothing", new)
+    return {"saved": len(new)}
 
 
 @router.get("/sessions")
@@ -258,15 +270,21 @@ def put_doc(kind: str, body: Doc, uid: str = Depends(reader)):
     if len(json.dumps(body.data)) > MAX_DOCS.get(kind, MAX_DOC):
         raise HTTPException(413, "too big")
     with pool.connection() as conn:
-        row = conn.execute("select version, data from docs where uid = %s and kind = %s for update",
-                           (uid, kind)).fetchone()
-        now = row[0] if row else 0
-        if now != body.version:  # changed meanwhile (another phone): the app merges the newer one and sends again
-            raise HTTPException(409, {"version": now, "data": row[1] if row else None})
-        conn.execute("""insert into docs (uid, kind, version, data) values (%s, %s, %s, %s)
-                        on conflict (uid, kind) do update set version = excluded.version, data = excluded.data,
-                        updated = now()""", (uid, kind, now + 1, Jsonb(body.data)))
-    return {"version": now + 1}
+        # written only over the version the app read: two phones saving at once (even the first time), one of them
+        # is told what the other wrote
+        if body.version == 0:
+            done = conn.execute("""insert into docs (uid, kind, version, data) values (%s, %s, 1, %s)
+                                   on conflict (uid, kind) do nothing returning version""",
+                                (uid, kind, Jsonb(body.data))).fetchone()
+        else:
+            done = conn.execute("""update docs set version = version + 1, data = %s, updated = now()
+                                   where uid = %s and kind = %s and version = %s returning version""",
+                                (Jsonb(body.data), uid, kind, body.version)).fetchone()
+        if done is not None:
+            return {"version": done[0]}
+        # changed meanwhile (another phone): the app merges the newer one and sends again
+        row = conn.execute("select version, data from docs where uid = %s and kind = %s", (uid, kind)).fetchone()
+    raise HTTPException(409, {"version": row[0] if row else 0, "data": row[1] if row else None})
 
 
 @router.get("/device")
@@ -304,9 +322,22 @@ def delete_reader(uid, keep_recordings=False):
             f(conn, uid, keep_recordings)
         gone = conn.execute("delete from readers where uid = %s", (uid,)).rowcount
         conn.execute("insert into readers_gone (uid) values (%s) on conflict (uid) do update set at = now()", (uid,))
+        forget_in_feed(conn, uid)
         if gone:
             log(conn, "reader_gone", uid)
     return bool(gone)
+
+
+def forget_in_feed(conn, uid):
+    """A deleted account in what the feed told before: its email and name go, and its recordings' events say no more
+    whose they were (those deleted: nothing more at all). Their deletions stay, for the copies made from the feed."""
+    conn.execute("select pg_advisory_xact_lock(7172)")
+    conn.execute("update feed set data = null where kind = 'reader' and ref = %s and data is not null", (uid,))
+    if conn.execute("select to_regclass('recordings')").fetchone()[0] is None:
+        return  # (a server without recordings: only the tests)
+    conn.execute("""update feed f set data = case when exists (select 1 from recordings r where r.id = f.ref)
+                                           then data - 'uid' - 'device' end
+                    where kind = 'recording' and data->>'uid' = %s""", (uid,))
 
 
 def report():

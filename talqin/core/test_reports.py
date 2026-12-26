@@ -8,6 +8,7 @@ import io
 import json
 import wave
 
+import psycopg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -140,6 +141,11 @@ def test_a_phrase_labelled_for_a_reader_who_does_not_share(client, monkeypatch, 
     with accounts.pool.connection() as conn:
         uid, publish, guest, meta = conn.execute("select uid, publish, guest, meta from recordings where id = %s", (rec,)).fetchone()
     assert (uid, publish, guest) == ("m", False, False)  # never published, theirs
+    with accounts.pool.connection() as conn:  # whatever they choose for what they share
+        recordings.set_publish(conn, True, uid="m")
+        assert conn.execute("select publish from recordings where id = %s", (rec,)).fetchone()[0] is False
+    with pytest.raises(psycopg.errors.CheckViolation), accounts.pool.connection() as conn:
+        conn.execute("update recordings set publish = true where id = %s", (rec,))
     assert (meta["source"], meta["report"], meta["tracking"], meta["reader"]) == ("report", r["id"], "report", {"sex": "F", "age": "26_35"})
     assert meta["at"].startswith("2025-11-18T10:00:12.5")  # the recitation's start, and the phrase's place in it
     assert [(p["w0"], p["w1"], p["heard"]) for p in meta["pieces"]] == [(64874, 64875, None)]

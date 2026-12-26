@@ -35,6 +35,7 @@ Settings: RECORDINGS_DIR (where the audio is kept), TALQIN_STAFF_TOKEN (the dash
 READER_PER_HOUR (60 recordings a reader sends in an hour), READER_SECONDS_DAY (43200: their audio in 24 hours),
 GUEST_SECONDS_HOUR (7200: the audio all guests send in an hour), MIN_FREE_GB (limits.py: no new recording below it).
 """
+import hashlib
 import hmac
 import io
 import json
@@ -111,6 +112,25 @@ create index if not exists recordings_device on recordings (device);
 alter table recordings add column if not exists publish boolean not null default false;  -- agreed to an open dataset
 create index if not exists recordings_guest on recordings (created) where guest;
 create index if not exists recordings_uid_created on recordings (uid, created);
+-- each reader's last publishing choice (a guest install's: 'device:<id>'), for what they send after it from an install
+-- that has not heard of it yet
+-- when a worker took it to cut (work_one): another one leaves it alone for an hour (the first may have died)
+alter table recordings add column if not exists claimed timestamptz;
+-- a guest install's own key (X-Talqin-Device-Key; its hash), apart from its id: the first one it sent; from then on
+-- what it shared is sent, changed or deleted only with it (installs that never sent one: by their id, as before)
+create table if not exists device_keys (
+  device text primary key,
+  key_hash text not null,
+  at timestamptz not null default now());
+create table if not exists publish_choices (
+  ref text primary key,
+  publish boolean not null,
+  at timestamptz not null default now());
+-- a report's phrase is never published, whatever its reader chose (reports.py)
+update recordings set publish = false where publish and meta->>'source' = 'report';
+do $$ begin
+  alter table recordings add constraint recordings_report_kept check (not publish or meta->>'source' is distinct from 'report');
+exception when duplicate_object then null; end $$;
 """
 accounts.more_schema.append(SCHEMA)
 
@@ -134,28 +154,35 @@ def delete_of(conn, uid):
     """All of a reader's recordings: their rows and files, and the dashboard told (the feed)."""
     ids = [rid for (rid,) in conn.execute("delete from recordings where uid = %s returning id", (uid,))]
     for rid in ids:
-        accounts.log(conn, "recording_gone", rid)
+        _told_gone(conn, rid)
         remove(rid)
     return ids
+
+
+def _told_gone(conn, rid):
+    """A recording deleted: the feed tells it, and what it told of it before goes (whose it was, its words)."""
+    accounts.log(conn, "recording_gone", rid)
+    conn.execute("update feed set data = null where kind = 'recording' and ref = %s", (rid,))
 
 
 def delete_guest(conn, device):
     """All of a guest's recordings from one install (not those it sent signed in)."""
     ids = [rid for (rid,) in conn.execute("delete from recordings where device = %s and guest returning id", (device,))]
     for rid in ids:
-        accounts.log(conn, "recording_gone", rid)
+        _told_gone(conn, rid)
         remove(rid)
     return ids
 
 
 def _forget(conn, uid, keep_recordings):  # an account deleted: its recordings too, or (keep) only unlinked from it
+    conn.execute("delete from publish_choices where ref = %s", (uid,))
     if not keep_recordings:
         delete_of(conn, uid)
         return
     # a report's phrase labelled (reports.py): the reader never shared it, so it goes whatever they chose
     for (rid,) in conn.execute("delete from recordings where uid = %s and meta->>'source' = 'report' returning id",
                                (uid,)).fetchall():
-        accounts.log(conn, "recording_gone", rid)
+        _told_gone(conn, rid)
         remove(rid)
 
 
@@ -266,6 +293,13 @@ def _keep(rid, meta, audio, uid, device, check=None):
     path = incoming(rid)
     try:
         with accounts.pool.connection() as conn:
+            # the last choice they told the server, from any install, before the one this recording was sent with; read
+            # and the recording kept under its lock: a change of mind at this moment comes before or after, never between
+            _choice_lock(conn, uid or f"device:{device}")
+            told = conn.execute("select publish from publish_choices where ref = %s",
+                                (uid or f"device:{device}",)).fetchone()
+            if told is not None:
+                publish = told[0]
             conn.execute("""insert into recordings (id, uid, device, guest, publish, seconds, meta)
                             values (%s, %s, %s, %s, %s, %s, %s) on conflict (id) do nothing""",
                          (rid, uid, device, uid is None, publish, seconds, Jsonb(m)))
@@ -312,12 +346,29 @@ def _from_too_often(address):
     return False
 
 
+def _its_key(device, key):
+    """A guest install's request: refused (403) when it has a key and this is not it; its first key kept."""
+    if key is not None and not DEVICE.match(key):
+        raise HTTPException(422, "not a device key")
+    with accounts.pool.connection() as conn:
+        row = conn.execute("select key_hash from device_keys where device = %s", (device,)).fetchone()
+        if row is None:
+            if key is not None:
+                conn.execute("insert into device_keys (device, key_hash) values (%s, %s) on conflict do nothing",
+                             (device, hashlib.sha256(key.encode()).hexdigest()))
+            return
+    if key is None or not hmac.compare_digest(row[0], hashlib.sha256(key.encode()).hexdigest()):
+        raise HTTPException(403, "not this install's key")
+
+
 @router.put("/devices/{device}/recordings/{rid}")
-def put_guest_recording(device: str, rid: str, request: Request, meta: str = Form(...), audio: UploadFile = File(...)):
+def put_guest_recording(device: str, rid: str, request: Request, meta: str = Form(...), audio: UploadFile = File(...),
+                        x_talqin_device_key: str | None = Header(default=None)):
     if accounts.pool is None:
         raise HTTPException(503, "recordings are not kept on this server")
     if not DEVICE.match(device):
         raise HTTPException(422, "not a device id")
+    _its_key(device, x_talqin_device_key)
 
     def check(conn):
         recent = conn.execute("select count(*) from recordings where device = %s and created > now() - interval '1 hour'",
@@ -331,11 +382,12 @@ def put_guest_recording(device: str, rid: str, request: Request, meta: str = For
 
 
 @router.delete("/devices/{device}/recordings")
-def forget_guest_recordings(device: str):
+def forget_guest_recordings(device: str, x_talqin_device_key: str | None = Header(default=None)):
     if accounts.pool is None:
         raise HTTPException(503, "recordings are not kept on this server")
     if not DEVICE.match(device):
         raise HTTPException(422, "not a device id")
+    _its_key(device, x_talqin_device_key)
     with accounts.pool.connection() as conn:
         return {"deleted": len(delete_guest(conn, device))}
 
@@ -346,16 +398,28 @@ def forget_recordings(uid: str = Depends(accounts.reader)):
         return {"deleted": len(delete_of(conn, uid))}
 
 
+def _choice_lock(conn, ref):
+    """One reader's (or guest install's) publishing choice and recordings, one transaction at a time."""
+    conn.execute("select pg_advisory_xact_lock(hashtext(%s))", (f"publish:{ref}",))
+
+
 def set_publish(conn, publish, uid=None, device=None):
     """A reader's choice (or a guest install's) to have their recordings published in an open dataset, on all of
     them, and the dashboard told. Under the feed's lock: a recording being finished (work_one) waits for it, or it
     for that, so the feed never tells an older choice after a newer one."""
     conn.execute("select pg_advisory_xact_lock(7172)")
+    _choice_lock(conn, uid or f"device:{device}")
+    conn.execute("""insert into publish_choices (ref, publish) values (%s, %s)
+                    on conflict (ref) do update set publish = excluded.publish, at = now()""",
+                 (uid or f"device:{device}", publish))
+    # a report's phrase stays out (never shared by its reader)
     if uid:
-        n = conn.execute("update recordings set publish = %s where uid = %s", (publish, uid)).rowcount
+        n = conn.execute("""update recordings set publish = %s where uid = %s
+                            and meta->>'source' is distinct from 'report'""", (publish, uid)).rowcount
         data, ref = {"publish": publish}, uid
     else:
-        n = conn.execute("update recordings set publish = %s where device = %s and guest", (publish, device)).rowcount
+        n = conn.execute("""update recordings set publish = %s where device = %s and guest
+                            and meta->>'source' is distinct from 'report'""", (publish, device)).rowcount
         data, ref = {"publish": publish, "guest": True}, device
     if n:
         accounts.log(conn, "publish", ref, data)
@@ -373,11 +437,12 @@ def put_publish(body: Publish, uid: str = Depends(accounts.reader)):
 
 
 @router.put("/devices/{device}/publish")
-def put_guest_publish(device: str, body: Publish):
+def put_guest_publish(device: str, body: Publish, x_talqin_device_key: str | None = Header(default=None)):
     if accounts.pool is None:
         raise HTTPException(503, "recordings are not kept on this server")
     if not DEVICE.match(device):
         raise HTTPException(422, "not a device id")
+    _its_key(device, x_talqin_device_key)
     with accounts.pool.connection() as conn:
         return {"updated": set_publish(conn, body.publish, device=device)}
 
@@ -616,14 +681,15 @@ def work_one(cutters):
     """Cuts the oldest recording waiting, if any (False: none waiting)."""
     with accounts.pool.connection() as conn:
         conn.execute(f"update recordings set state = 'failed' where state = 'new' and tries >= {TRIES}")
-        row = conn.execute(f"""update recordings set tries = tries + 1 where id = (
+        row = conn.execute(f"""update recordings set tries = tries + 1, claimed = clock_timestamp() where id = (
                                    select id from recordings where state = 'new' and tries < {TRIES}
+                                   and (claimed is null or claimed < now() - interval '1 hour')
                                    order by created
                                    limit 1 for update skip locked)
-                               returning id, created, meta, device, guest""").fetchone()
+                               returning id, created, meta, device, guest, claimed""").fetchone()
     if row is None:
         return False
-    rid, created, meta, device, guest = row
+    rid, created, meta, device, guest, claimed = row
     try:
         r = meta["riwayah"]
         if r not in cutters:
@@ -631,15 +697,17 @@ def work_one(cutters):
         pieces, seconds = cutters[r].cut(rid, meta)
     except Exception as e:
         with accounts.pool.connection() as conn:
-            conn.execute("update recordings set state = 'failed', data = %s where id = %s",
-                         (Jsonb({"error": repr(e)[:1000]}), rid))
+            conn.execute("update recordings set state = 'failed', data = %s where id = %s and claimed = %s",
+                         (Jsonb({"error": repr(e)[:1000]}), rid, claimed))
         print(f"recordings: {rid} not cut: {e!r}", flush=True)
         return True
     with accounts.pool.connection() as conn:
         conn.execute("select pg_advisory_xact_lock(7172)")  # the publish choice read as the feed will tell it
         done = conn.execute("""update recordings set state = 'done', data = %s, home_at = null, hf_at = null, audio_gone = null
-                               where id = %s and state = 'new'
-                               returning uid, publish""", (Jsonb({"pieces": pieces}), rid)).fetchone()
+                               where id = %s and state = 'new' and claimed = %s
+                               returning uid, publish""", (Jsonb({"pieces": pieces}), rid, claimed)).fetchone()
+        # not ours to finish: deleted meanwhile, or taken by another worker (this one was too slow)
+        taken = done is None and conn.execute("select 1 from recordings where id = %s", (rid,)).fetchone() is not None
         if done is not None:
             accounts.log(conn, "recording", rid, {
                 "uid": done[0], "guest": guest, "device": device, "publish": done[1], "created": created.isoformat(),
@@ -648,10 +716,10 @@ def work_one(cutters):
                 # a report's phrase, or a recording brought from elsewhere ("old": what was known of it there); where it
                 # was recited (the dashboard's screen and context)
                 **{k: meta[k] for k in ("source", "old", "screen", "context") if k in meta}})
-    if done is None:  # deleted meanwhile: what was just written goes too
-        remove(rid)
-    else:
+    if done is not None:
         incoming(rid).unlink(missing_ok=True)
+    elif not taken:  # deleted meanwhile: what was just written goes too (taken: the other worker's files, left to it)
+        remove(rid)
     return True
 
 
@@ -697,7 +765,7 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["retry"]:  # the failed ones again (after a fix)
         accounts.open_db()
         with accounts.pool.connection() as conn:
-            print(conn.execute("update recordings set state = 'new', tries = 0 where state = 'failed'").rowcount, "again")
+            print(conn.execute("update recordings set state = 'new', tries = 0, claimed = null where state = 'failed'").rowcount, "again")
     elif sys.argv[1:2] == ["delete-reader"] and len(sys.argv) == 3:  # asked for through the contact page
         accounts.open_db()
         who = sys.argv[2].strip()

@@ -99,6 +99,15 @@ def test_recitations_kept_once_and_for_their_reader(client):
     assert client.post("/v1/me/sessions", json=too_many, headers=a).status_code == 413
 
 
+def test_a_recitation_sent_again_is_not_counted_twice(client, monkeypatch):
+    a = as_("reader-a")
+    monkeypatch.setattr(accounts, "MAX_KEPT", 2)
+    assert client.post("/v1/me/sessions", json={"sessions": [session("1"), session("2")]}, headers=a).json() == {"saved": 2}
+    # the answer was lost, sent again at the limit: nothing new, not refused
+    assert client.post("/v1/me/sessions", json={"sessions": [session("2")]}, headers=a).json() == {"saved": 0}
+    assert client.post("/v1/me/sessions", json={"sessions": [session("3")]}, headers=a).status_code == 413
+
+
 def test_a_document_only_over_the_version_read(client):
     a = as_("reader-a")
     assert client.get("/v1/me/docs/plans", headers=a).json() == {"version": 0, "data": None}

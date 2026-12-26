@@ -62,7 +62,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(recordings, "STAFF_TOKEN", "staff-key-of-the-test")
     accounts.open_db()
     with accounts.pool.connection() as conn:
-        conn.execute("truncate readers, readers_gone, recordings, feed cascade")
+        conn.execute("truncate readers, readers_gone, recordings, feed, device_keys, publish_choices cascade")
     app = FastAPI()
     app.include_router(accounts.router)
     app.include_router(recordings.router)
@@ -296,3 +296,83 @@ def test_a_reports_phrase_cut_like_a_shared_one(client, recitation, monkeypatch,
     starts = [s for _, s, _ in p["words"]]
     assert starts == sorted(starts) and starts[-1] > starts[0] + 5  # timed through the whole phrase
     assert p["heard"] and any("ء" <= ch <= "ي" for ch in p["heard"]), p["heard"]  # Arabic letters
+
+
+def test_the_last_choice_told_counts_for_what_comes_after(client):
+    """Publishing turned off on a new install: a recording sent later from an older install, which still says yes, is
+    not published (the server keeps the last choice it was told, a guest install's apart)."""
+    quiet, piece = wav(np.zeros(3 * SR, np.int16)), [{"t0": 0.5, "t1": 2.5, "w0": 1, "w1": 2}]
+    r1, r2, g1 = "4" * 32 + "-0", "5" * 32 + "-0", "6" * 32 + "-0"
+    assert client.put("/v1/me/publish", json={"publish": False}, headers=as_("reader-a")).json() == {"updated": 0}
+    assert send(client, r1, quiet, piece, as_("reader-a"), publish=True).json() == {"kept": True}
+    assert client.put("/v1/me/publish", json={"publish": True}, headers=as_("reader-b")).json() == {"updated": 0}
+    send(client, r2, quiet, piece, as_("reader-b"))  # their yes, from another install: this one's too
+    send(client, g1, quiet, piece, {}, guest=PHONE, publish=True)  # a guest: as it says (nothing told for it)
+    with accounts.pool.connection() as conn:
+        assert dict(conn.execute("select id, publish from recordings").fetchall()) == {r1: False, r2: True, g1: True}
+    assert client.delete("/v1/me", headers=as_("reader-a")).json() == {"deleted": True}
+    with accounts.pool.connection() as conn:  # their choice goes with the account
+        assert conn.execute("select count(*) from publish_choices where ref = 'reader-a'").fetchone()[0] == 0
+
+
+def test_a_deleted_account_forgotten_in_the_feed(client):
+    """What the feed told of a deleted reader (their email and name; whose their recordings were) goes; their
+    deletions stay for the copies made from it."""
+    quiet, piece = wav(np.zeros(3 * SR, np.int16)), [{"t0": 0.5, "t1": 2.5, "w0": 1, "w1": 2}]
+    keep, gone = "7" * 32 + "-0", "8" * 32 + "-0"
+    with accounts.pool.connection() as conn:
+        for uid in ("keeper", "leaver"):
+            conn.execute("insert into readers (uid, email, name) values (%s, %s, 'A Reader')", (uid, f"{uid}@example.invalid"))
+            accounts.log(conn, "reader", uid, {"email": f"{uid}@example.invalid", "name": "A Reader"})
+    send(client, keep, quiet, piece, as_("keeper"))
+    send(client, gone, quiet, piece, as_("leaver"))
+    with accounts.pool.connection() as conn:  # as when they were cut (work_one)
+        for rid, uid in ((keep, "keeper"), (gone, "leaver")):
+            accounts.log(conn, "recording", rid, {"uid": uid, "device": PHONE, "publish": False, "pieces": piece})
+    accounts.delete_reader("keeper", keep_recordings=True)
+    accounts.delete_reader("leaver")
+    feed = events(client)
+    assert "example.invalid" not in json.dumps(feed) and "A Reader" not in json.dumps(feed)
+    told = {e["ref"]: e["data"] for e in feed if e["kind"] == "recording"}
+    assert told[keep] == {"publish": False, "pieces": piece} and told[gone] is None
+    kinds = [(e["kind"], e["ref"]) for e in feed]
+    assert ("reader_gone", "keeper") in kinds and ("reader_gone", "leaver") in kinds and ("recording_gone", gone) in kinds
+
+
+def test_a_guest_install_by_its_own_key(client):
+    """A guest's install that sent a key: what it shared is sent, changed or deleted only with it (its id alone, seen
+    in the statistics, no longer does); one that never sent a key, by its id as before."""
+    quiet, piece = wav(np.zeros(3 * SR, np.int16)), [{"t0": 0.5, "t1": 2.5, "w0": 1, "w1": 2}]
+    key, other = {"X-Talqin-Device-Key": "a" * 32}, {"X-Talqin-Device-Key": "b" * 32}
+    g1, g2, old = "9" * 32 + "-0", "9" * 32 + "-1", "0" * 32 + "-0"
+    assert send(client, g1, quiet, piece, key, guest=PHONE).json() == {"kept": True}
+    assert send(client, g2, quiet, piece, {}, guest=PHONE).status_code == 403  # its id alone
+    assert send(client, g2, quiet, piece, other, guest=PHONE).status_code == 403
+    assert client.put(f"/v1/devices/{PHONE}/publish", json={"publish": True}).status_code == 403
+    assert client.put(f"/v1/devices/{PHONE}/publish", json={"publish": True}, headers=key).json() == {"updated": 1}
+    assert client.delete(f"/v1/devices/{PHONE}/recordings", headers=other).status_code == 403
+    assert client.delete(f"/v1/devices/{PHONE}/recordings", headers={"X-Talqin-Device-Key": "x"}).status_code == 422
+    assert send(client, old, quiet, piece, {}, guest=OTHER).json() == {"kept": True}  # an older app: no key
+    assert client.delete(f"/v1/devices/{OTHER}/recordings").json() == {"deleted": 1}
+    assert client.delete(f"/v1/devices/{PHONE}/recordings", headers=key).json() == {"deleted": 1}
+
+
+def test_an_upload_waits_for_a_change_of_mind_going_on(client):
+    """A recording sent as the reader turns publishing off elsewhere: kept after the change, so not published (never
+    the yes read before it and kept after it)."""
+    import threading
+    quiet, piece = wav(np.zeros(3 * SR, np.int16)), [{"t0": 0.5, "t1": 2.5, "w0": 1, "w1": 2}]
+    r1 = "a" * 32 + "-0"
+    assert client.put("/v1/me/publish", json={"publish": True}, headers=as_("reader-a")).json() == {"updated": 0}
+    got = {}
+    with accounts.pool.connection() as conn:  # the change of mind, not committed yet
+        recordings.set_publish(conn, False, uid="reader-a")
+        upload = threading.Thread(target=lambda: got.update(r=send(client, r1, quiet, piece, as_("reader-a"),
+                                                                   publish=True)))
+        upload.start()
+        upload.join(1.0)
+        assert upload.is_alive()  # waits for it
+    upload.join(10)
+    assert got["r"].json() == {"kept": True}
+    with accounts.pool.connection() as conn:
+        assert conn.execute("select publish from recordings where id = %s", (r1,)).fetchone()[0] is False
